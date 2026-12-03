@@ -30,6 +30,7 @@ import {
 } from "./data-exports.js";
 
 const app = express();
+const databaseTimestamp = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 const isVercel = Boolean(process.env.VERCEL);
 const port = Number(process.env.PORT || 3001);
 const trustProxyHops = process.env.TRUST_PROXY_HOPS?.trim() || "0";
@@ -454,7 +455,6 @@ if (!financeMetadataColumns.includes("metadata_key")) {
   }
 }
 
-const databaseTimestamp = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 const seedItems = [
   ["Espresso", "Coffee", "A bold, velvety shot with a golden crema.", 180, "/uploads/coffee/espresso.webp", 1],
   ["Americano", "Coffee", "A double espresso opened up with hot water.", 220, "/uploads/coffee/americano.webp", 0],

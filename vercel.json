@@ -23,7 +23,8 @@
     { "source": "/story", "destination": "/index.html" },
     { "source": "/reviews", "destination": "/index.html" },
     { "source": "/visit", "destination": "/index.html" },
-    { "source": "/admin", "destination": "/index.html" }
+    { "source": "/admin", "destination": "/index.html" },
+    { "source": "/owner-admin", "destination": "/index.html" }
   ],
   "headers": [
     {

@@ -1,14 +1,16 @@
 import express from "express";
 import session from "express-session";
 import bcrypt from "bcryptjs";
-import Database from "better-sqlite3";
+import { createClient } from "@supabase/supabase-js";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import multer from "multer";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { createPostgresDatabase, initializePostgresDatabase } from "./postgres.js";
 
 const app = express();
+const isVercel = Boolean(process.env.VERCEL);
 const port = Number(process.env.PORT || 3001);
 const trustProxyHops = process.env.TRUST_PROXY_HOPS?.trim() || "0";
 if (!/^\d+$/.test(trustProxyHops) || Number(trustProxyHops) > 10) {
@@ -16,6 +18,9 @@ if (!/^\d+$/.test(trustProxyHops) || Number(trustProxyHops) > 10) {
 }
 app.set("trust proxy", Number(trustProxyHops));
 const sessionSecret = process.env.SESSION_SECRET || randomBytes(32).toString("hex");
+if (isVercel && (!process.env.ADMIN_PASSWORD || !process.env.SESSION_SECRET)) {
+  throw new Error("Set ADMIN_PASSWORD and SESSION_SECRET in the Vercel project environment.");
+}
 const configuredSiteUrl = process.env.SITE_URL?.trim() || "";
 let publicSiteOrigin = "";
 if (configuredSiteUrl) {
@@ -34,15 +39,27 @@ if (process.env.NODE_ENV === "production" && !publicSiteOrigin) {
   throw new Error("Set SITE_URL to the production HTTPS origin before starting the production server.");
 }
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const db = new Database(path.join(__dirname, "shahi.sqlite"));
+let db;
+if (isVercel) {
+  db = createPostgresDatabase(process.env.DATABASE_URL);
+} else {
+  const { default: Database } = await import("better-sqlite3");
+  db = new Database(path.join(__dirname, "shahi.sqlite"));
+}
 const uploadPath = path.join(__dirname, "../public/uploads");
-fs.mkdirSync(uploadPath, { recursive: true });
+if (!isVercel) fs.mkdirSync(uploadPath, { recursive: true });
+const supabaseUrl = process.env.SUPABASE_URL?.replace(/\/+$/, "") || "";
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const storageBucket = process.env.SUPABASE_STORAGE_BUCKET || "shahi-uploads";
+if (isVercel && (!supabaseUrl || !supabaseServiceKey)) {
+  throw new Error("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY for image uploads.");
+}
+const supabase = supabaseUrl && supabaseServiceKey
+  ? createClient(supabaseUrl, supabaseServiceKey, { auth: { autoRefreshToken: false, persistSession: false } })
+  : null;
 const imageUpload = multer({
-  storage: multer.diskStorage({
-    destination: uploadPath,
-    filename: (_req, file, callback) => callback(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`),
-  }),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 4 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     const allowed = { "image/jpeg": [".jpg", ".jpeg"], "image/png": [".png"], "image/webp": [".webp"] };
     const extension = path.extname(file.originalname).toLowerCase();
@@ -51,15 +68,8 @@ const imageUpload = multer({
   },
 });
 const hasValidImageSignature = async (file) => {
-  const handle = await fs.promises.open(file.path, "r");
-  let header;
-  let bytesRead;
-  try {
-    header = Buffer.alloc(12);
-    ({ bytesRead } = await handle.read(header, 0, header.length, 0));
-  } finally {
-    await handle.close();
-  }
+  const header = file.buffer.subarray(0, 12);
+  const bytesRead = header.length;
   const extension = path.extname(file.originalname).toLowerCase();
   if (bytesRead >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return [".jpg", ".jpeg"].includes(extension) && file.mimetype === "image/jpeg";
   if (bytesRead >= 8 && header.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return extension === ".png" && file.mimetype === "image/png";
@@ -69,11 +79,31 @@ const hasValidImageSignature = async (file) => {
 const verifyImageUpload = async (req, res, next) => {
   if (!req.file) return next();
   if (await hasValidImageSignature(req.file)) return next();
-  await fs.promises.unlink(req.file.path);
   return res.status(400).json({ error: "The uploaded file is not a valid JPG, PNG, or WebP image." });
 };
-db.pragma("journal_mode = WAL");
-db.pragma("foreign_keys = ON");
+const saveUploadedImage = async (file) => {
+  const filename = `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`;
+  if (isVercel) {
+    const { error } = await supabase.storage.from(storageBucket).upload(filename, file.buffer, {
+      cacheControl: "31536000",
+      contentType: file.mimetype,
+      upsert: false,
+    });
+    if (error) {
+      const uploadError = new Error("Could not save this image to Supabase Storage.");
+      uploadError.status = 502;
+      throw uploadError;
+    }
+    return supabase.storage.from(storageBucket).getPublicUrl(filename).data.publicUrl;
+  }
+  await fs.promises.writeFile(path.join(uploadPath, filename), file.buffer, { flag: "wx" });
+  return `/uploads/${filename}`;
+};
+if (isVercel) {
+  await initializePostgresDatabase(db, sessionSecret);
+} else {
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS menu_items (
@@ -286,6 +316,7 @@ const defaultSiteSettings = {
 db.prepare("INSERT OR IGNORE INTO website_settings (id,settings) VALUES (1,?)").run(JSON.stringify(defaultSiteSettings));
 db.exec("CREATE INDEX IF NOT EXISTS idx_customer_reviews_status_item ON customer_reviews(status,menu_item_id,created_at)");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_reviews_order_item ON customer_reviews(order_id,menu_item_id) WHERE order_id!=''");
+}
 
 app.disable("x-powered-by");
 app.use(express.json({ limit: "1mb" }));
@@ -310,7 +341,7 @@ const dateInDhaka = (date = new Date()) => {
   const part = (type) => parts.find((value) => value.type === type).value;
   return `${part("year")}-${part("month")}-${part("day")}`;
 };
-const readSiteSettings = () => JSON.parse(db.prepare("SELECT settings FROM website_settings WHERE id=1").get().settings);
+const readSiteSettings = async () => JSON.parse((await db.prepare("SELECT settings FROM website_settings WHERE id=1").get()).settings);
 const isHttpsUrl = (value) => {
   if (!value) return true;
   try { return new URL(value).protocol === "https:"; } catch { return false; }
@@ -343,8 +374,18 @@ const validateSiteSettings = (value) => {
   return "";
 };
 const rateLimits = new Map();
-const allowRate = (key, max, windowMs) => {
+const allowRate = async (key, max, windowMs) => {
   const now = Date.now();
+  if (isVercel) {
+    const row = await db.prepare(`
+      INSERT INTO rate_limits (key,window_started_at,request_count) VALUES (?, ?, 1)
+      ON CONFLICT(key) DO UPDATE SET
+        window_started_at=CASE WHEN rate_limits.window_started_at + ? <= ? THEN ? ELSE rate_limits.window_started_at END,
+        request_count=CASE WHEN rate_limits.window_started_at + ? <= ? THEN 1 ELSE rate_limits.request_count + 1 END
+      RETURNING request_count
+    `).get(key, now, windowMs, now, now, windowMs, now);
+    return row.request_count <= max;
+  }
   if (rateLimits.size > 2000) {
     for (const [storedKey, entry] of rateLimits) if (now >= entry.until) rateLimits.delete(storedKey);
   }
@@ -359,16 +400,7 @@ const allowRate = (key, max, windowMs) => {
 };
 const requireAdmin = (req, res, next) => req.session.admin ? next() : res.status(401).json({ error: "Admin sign-in required." });
 const failedLogins = new Map();
-class SQLiteSessionStore extends session.Store {
-  constructor(database) {
-    super();
-    this.readSession = database.prepare("SELECT session_json AS sessionJson,expires_at AS expiresAt FROM admin_sessions WHERE sid=?");
-    this.writeSession = database.prepare("INSERT INTO admin_sessions (sid,session_json,expires_at) VALUES (?,?,?) ON CONFLICT(sid) DO UPDATE SET session_json=excluded.session_json,expires_at=excluded.expires_at");
-    this.deleteSession = database.prepare("DELETE FROM admin_sessions WHERE sid=?");
-    this.deleteExpiredSessions = database.prepare("DELETE FROM admin_sessions WHERE expires_at<=?");
-    this.touchSession = database.prepare("UPDATE admin_sessions SET expires_at=? WHERE sid=?");
-  }
-
+class DatabaseSessionStore extends session.Store {
   expiry(sessionData) {
     const cookie = sessionData.cookie || {};
     const expiresAt = cookie.expires ? new Date(cookie.expires).getTime() : Date.now() + Number(cookie.maxAge || 12 * 60 * 60 * 1000);
@@ -377,56 +409,40 @@ class SQLiteSessionStore extends session.Store {
   }
 
   get(sid, callback) {
-    try {
-      const row = this.readSession.get(sid);
-      if (!row) return callback(null, null);
-      if (row.expiresAt <= Date.now()) {
-        this.deleteSession.run(sid);
-        return callback(null, null);
+    Promise.resolve().then(async () => {
+      const row = await db.prepare("SELECT session_json AS sessionJson,expires_at AS expiresAt FROM admin_sessions WHERE sid=?").get(sid);
+      if (!row) return null;
+      if (Number(row.expiresAt) <= Date.now()) {
+        await db.prepare("DELETE FROM admin_sessions WHERE sid=?").run(sid);
+        return null;
       }
-      return callback(null, JSON.parse(row.sessionJson));
-    } catch (error) {
-      return callback(error);
-    }
+      return JSON.parse(row.sessionJson);
+    }).then((value) => callback(null, value), callback);
   }
 
   set(sid, sessionData, callback) {
-    try {
-      this.deleteExpiredSessions.run(Date.now());
-      this.writeSession.run(sid, JSON.stringify(sessionData), this.expiry(sessionData));
-      if (callback) callback(null);
-    } catch (error) {
-      if (callback) callback(error);
-      else throw error;
-    }
+    Promise.resolve().then(async () => {
+      await db.prepare("DELETE FROM admin_sessions WHERE expires_at<=?").run(Date.now());
+      await db.prepare("INSERT INTO admin_sessions (sid,session_json,expires_at) VALUES (?,?,?) ON CONFLICT(sid) DO UPDATE SET session_json=excluded.session_json,expires_at=excluded.expires_at").run(sid, JSON.stringify(sessionData), this.expiry(sessionData));
+    }).then(() => callback?.(null), (error) => callback ? callback(error) : Promise.reject(error));
   }
 
   touch(sid, sessionData, callback) {
-    try {
-      this.touchSession.run(this.expiry(sessionData), sid);
-      if (callback) callback(null);
-    } catch (error) {
-      if (callback) callback(error);
-      else throw error;
-    }
+    Promise.resolve().then(() => db.prepare("UPDATE admin_sessions SET expires_at=? WHERE sid=?").run(this.expiry(sessionData), sid))
+      .then(() => callback?.(null), (error) => callback ? callback(error) : Promise.reject(error));
   }
 
   destroy(sid, callback) {
-    try {
-      this.deleteSession.run(sid);
-      if (callback) callback(null);
-    } catch (error) {
-      if (callback) callback(error);
-      else throw error;
-    }
+    Promise.resolve().then(() => db.prepare("DELETE FROM admin_sessions WHERE sid=?").run(sid))
+      .then(() => callback?.(null), (error) => callback ? callback(error) : Promise.reject(error));
   }
 }
 app.use(session({
-  store: new SQLiteSessionStore(db),
+  store: new DatabaseSessionStore(),
   secret: sessionSecret,
   resave: false,
   saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 12 * 60 * 60 * 1000 },
+  cookie: { httpOnly: true, sameSite: "lax", secure: isVercel || process.env.NODE_ENV === "production", maxAge: 12 * 60 * 60 * 1000 },
 }));
 if (process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length < 12) {
   throw new Error("ADMIN_PASSWORD must contain at least 12 characters.");
@@ -462,6 +478,11 @@ app.use((req, res, next) => {
   next();
 });
 const allowedMutationOrigins = new Set(publicSiteOrigin ? [publicSiteOrigin] : []);
+if (isVercel) {
+  for (const host of [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL]) {
+    if (host && /^[A-Za-z0-9.-]+$/.test(host)) allowedMutationOrigins.add(`https://${host}`);
+  }
+}
 if (process.env.NODE_ENV !== "production") {
   allowedMutationOrigins.add("http://localhost:5173");
   allowedMutationOrigins.add("http://127.0.0.1:5173");
@@ -477,12 +498,12 @@ app.use("/api", (req, res, next) => {
 });
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
-app.get("/api/menu", (_req, res) => {
-  res.json(db.prepare("SELECT * FROM menu_items WHERE available = 1 ORDER BY featured DESC, id").all());
+app.get("/api/menu", async (_req, res) => {
+  res.json(await db.prepare("SELECT * FROM menu_items WHERE available = 1 ORDER BY featured DESC, id").all());
 });
-app.get("/api/site-settings", (_req, res) => res.json(readSiteSettings()));
-app.get("/api/reviews/menu", (_req, res) => {
-  res.json(db.prepare(`
+app.get("/api/site-settings", async (_req, res) => res.json(await readSiteSettings()));
+app.get("/api/reviews/menu", async (_req, res) => {
+  res.json(await db.prepare(`
     SELECT m.*, COALESCE(AVG(CASE WHEN r.status='approved' AND r.is_demo=0 THEN r.rating END),0) AS averageRating,
       COUNT(CASE WHEN r.status='approved' AND r.is_demo=0 THEN r.id END) AS reviewCount,
       COUNT(CASE WHEN r.status='approved' AND r.is_demo=1 THEN r.id END) AS demoReviewCount,
@@ -493,8 +514,8 @@ app.get("/api/reviews/menu", (_req, res) => {
     ORDER BY m.id
   `).all());
 });
-app.get("/api/reviews/summary", (_req, res) => {
-  const rows = db.prepare("SELECT rating,COUNT(*) AS count FROM customer_reviews WHERE status='approved' AND is_demo=0 GROUP BY rating").all();
+app.get("/api/reviews/summary", async (_req, res) => {
+  const rows = await db.prepare("SELECT rating,COUNT(*) AS count FROM customer_reviews WHERE status='approved' AND is_demo=0 GROUP BY rating").all();
   const distribution = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   let totalReviews = 0;
   let score = 0;
@@ -503,47 +524,51 @@ app.get("/api/reviews/summary", (_req, res) => {
     totalReviews += count;
     score += rating * count;
   });
-  const demoReviewCount = db.prepare("SELECT COUNT(*) AS count FROM customer_reviews WHERE status='approved' AND is_demo=1").get().count;
+  const demoReviewCount = (await db.prepare("SELECT COUNT(*) AS count FROM customer_reviews WHERE status='approved' AND is_demo=1").get()).count;
   res.json({ averageRating: totalReviews ? score / totalReviews : 0, totalReviews, demoReviewCount, distribution });
 });
-app.get("/api/reviews/latest", (_req, res) => {
-  res.json(db.prepare(`
+app.get("/api/reviews/latest", async (_req, res) => {
+  res.json(await db.prepare(`
     SELECT id,menu_item_id AS menuItemId,menu_item_name AS itemName,customer_name AS customerName,
       rating,content,photo_url AS photoUrl,verified,status='approved' AS approved,is_demo AS isDemo,created_at AS createdAt
     FROM customer_reviews WHERE status='approved' AND is_demo=0 ORDER BY created_at DESC,id DESC LIMIT 3
   `).all());
 });
-app.get("/api/reviews/items/:id", (req, res) => {
+app.get("/api/reviews/items/:id", async (req, res) => {
   const itemId = Number(req.params.id);
   if (!Number.isInteger(itemId) || itemId < 1) return res.status(400).json({ error: "Choose a valid menu item." });
-  res.json(db.prepare(`
+  res.json(await db.prepare(`
     SELECT id, menu_item_id AS menuItemId, menu_item_name AS itemName, customer_name AS customerName,
       rating, content, photo_url AS photoUrl, verified, status='approved' AS approved,is_demo=1 AS isDemo,created_at AS createdAt
     FROM customer_reviews WHERE menu_item_id=? AND status='approved'
     ORDER BY created_at DESC,id DESC
   `).all(itemId));
 });
-app.post("/api/reviews/upload", (req, res, next) => {
-  if (!allowRate(`review-upload:${req.ip}`, 8, 60 * 60 * 1000)) return res.status(429).json({ error: "Too many photo uploads. Please try again later." });
+app.post("/api/reviews/upload", async (req, res, next) => {
+  if (!await allowRate(`review-upload:${req.ip}`, 8, 60 * 60 * 1000)) return res.status(429).json({ error: "Too many photo uploads. Please try again later." });
   next();
-}, imageUpload.single("image"), verifyImageUpload, (req, res) => {
+}, imageUpload.single("image"), verifyImageUpload, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "Choose a JPG, PNG, or WebP photo." });
-  res.status(201).json({ url: `/uploads/${req.file.filename}` });
+  res.status(201).json({ url: await saveUploadedImage(req.file) });
 });
-app.post("/api/reviews", (req, res) => {
-  if (!allowRate(`review-submit:${req.ip}`, 5, 60 * 60 * 1000)) return res.status(429).json({ error: "Too many review submissions. Please try again later." });
+app.post("/api/reviews", async (req, res) => {
+  if (!await allowRate(`review-submit:${req.ip}`, 5, 60 * 60 * 1000)) return res.status(429).json({ error: "Too many review submissions. Please try again later." });
   const { menuItemId, customerName, rating, content, photoUrl = "", orderId = "", reviewerToken } = req.body || {};
   if (!Number.isInteger(menuItemId) || menuItemId < 1 || typeof customerName !== "string" || customerName.trim().length < 2 || customerName.length > 80) return res.status(400).json({ error: "Enter your name and choose a menu item." });
   if (!Number.isInteger(rating) || rating < 1 || rating > 5 || typeof content !== "string" || content.trim().length < 10 || content.length > 2000) return res.status(400).json({ error: "Choose a 1–5 star rating and write at least 10 characters." });
-  if (typeof photoUrl !== "string" || (photoUrl && !/^\/uploads\/[A-Za-z0-9._-]+$/.test(photoUrl))) return res.status(400).json({ error: "Upload a valid review photo." });
+  const isStoredPhoto = typeof photoUrl === "string" && (
+    /^\/uploads\/[A-Za-z0-9._-]+$/.test(photoUrl)
+    || (supabaseUrl && photoUrl.startsWith(`${supabaseUrl}/storage/v1/object/public/${storageBucket}/`))
+  );
+  if (typeof photoUrl !== "string" || (photoUrl && !isStoredPhoto)) return res.status(400).json({ error: "Upload a valid review photo." });
   if (typeof orderId !== "string" || orderId.length > 80 || typeof reviewerToken !== "string" || !/^[a-f0-9-]{36}$/i.test(reviewerToken)) return res.status(400).json({ error: "Refresh the page and submit your review again." });
-  const item = db.prepare("SELECT id,name FROM menu_items WHERE id=? AND available=1").get(menuItemId);
+  const item = await db.prepare("SELECT id,name FROM menu_items WHERE id=? AND available=1").get(menuItemId);
   if (!item) return res.status(404).json({ error: "This menu item is not available for review." });
-  const settings = readSiteSettings();
+  const settings = await readSiteSettings();
   let verified = false;
   if (settings.reviewsRequirePurchase && !orderId) return res.status(400).json({ error: "Enter a completed order ID to verify your purchase." });
   if (orderId) {
-    const purchase = db.prepare(`
+    const purchase = await db.prepare(`
       SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id=o.id
       WHERE o.id=? AND oi.item_id=? AND o.status='Completed' LIMIT 1
     `).get(orderId.trim(), menuItemId);
@@ -551,41 +576,41 @@ app.post("/api/reviews", (req, res) => {
     verified = true;
   }
   const reviewerHash = createHmac("sha256", sessionSecret).update(reviewerToken).digest("hex");
-  if (db.prepare("SELECT id FROM customer_reviews WHERE menu_item_id=? AND reviewer_hash=?").get(menuItemId, reviewerHash)) return res.status(409).json({ error: "You have already submitted a review for this item." });
+  if (await db.prepare("SELECT id FROM customer_reviews WHERE menu_item_id=? AND reviewer_hash=?").get(menuItemId, reviewerHash)) return res.status(409).json({ error: "You have already submitted a review for this item." });
   try {
-    const result = db.prepare(`
+    const result = await db.prepare(`
       INSERT INTO customer_reviews (menu_item_id,menu_item_name,customer_name,reviewer_hash,rating,content,photo_url,order_id,verified)
       VALUES (?,?,?,?,?,?,?,?,?)
     `).run(menuItemId, item.name, customerName.trim(), reviewerHash, rating, content.trim(), photoUrl, orderId.trim(), verified ? 1 : 0);
     res.status(201).json({ id: result.lastInsertRowid, status: "pending" });
   } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "You have already submitted a review for this item." });
+    if (["SQLITE_CONSTRAINT_UNIQUE", "23505"].includes(error.code)) return res.status(409).json({ error: "You have already submitted a review for this item." });
     throw error;
   }
 });
-app.get("/api/tables", (_req, res) => {
-  res.json(db.prepare("SELECT id, table_number, active FROM cafe_tables ORDER BY table_number").all());
+app.get("/api/tables", async (_req, res) => {
+  res.json(await db.prepare("SELECT id, table_number, active FROM cafe_tables ORDER BY table_number").all());
 });
-app.post("/api/coupons/validate", (req, res) => {
+app.post("/api/coupons/validate", async (req, res) => {
   const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
   if (!/^[A-Z0-9_-]{3,30}$/.test(code)) return res.status(400).json({ error: "Enter a valid coupon code." });
-  const coupon = db.prepare("SELECT code,discount_percent AS discountPercent FROM coupons WHERE code=? AND active=1 AND (expires_at IS NULL OR expires_at>=?)").get(code, dateInDhaka());
+  const coupon = await db.prepare("SELECT code,discount_percent AS discountPercent FROM coupons WHERE code=? AND active=1 AND (expires_at IS NULL OR expires_at>=?)").get(code, dateInDhaka());
   if (!coupon) return res.status(404).json({ error: "That coupon is unavailable or has expired." });
   res.json(coupon);
 });
-app.post("/api/orders", (req, res) => {
-  if (!allowRate(`order-place:${req.ip}`, 60, 10 * 60 * 1000)) return res.status(429).json({ error: "Too many orders from this connection. Please try again in a few minutes." });
+app.post("/api/orders", async (req, res) => {
+  if (!await allowRate(`order-place:${req.ip}`, 60, 10 * 60 * 1000)) return res.status(429).json({ error: "Too many orders from this connection. Please try again in a few minutes." });
   const { tableNumber, customerName = "", instructions = "", items } = req.body || {};
   const couponCode = typeof req.body?.couponCode === "string" ? req.body.couponCode.trim().toUpperCase() : "";
   if (typeof tableNumber !== "string" || !/^\d{2}$/.test(tableNumber)) return res.status(400).json({ error: "Choose a valid table." });
   if (typeof customerName !== "string" || customerName.length > 100 || typeof instructions !== "string" || instructions.length > 500) return res.status(400).json({ error: "Please check your order details." });
   if (!Array.isArray(items) || items.length < 1 || items.length > 30) return res.status(400).json({ error: "Your cart is empty or too large." });
-  const table = db.prepare("SELECT id FROM cafe_tables WHERE table_number = ? AND active = 1").get(tableNumber);
+  const table = await db.prepare("SELECT id FROM cafe_tables WHERE table_number = ? AND active = 1").get(tableNumber);
   if (!table) return res.status(400).json({ error: "That table is not available for ordering." });
   const normalized = [];
   for (const entry of items) {
     if (!Number.isInteger(entry?.id) || !Number.isInteger(entry?.quantity) || entry.quantity < 1 || entry.quantity > 25) return res.status(400).json({ error: "Please check item quantities." });
-    const item = db.prepare("SELECT id, name, price FROM menu_items WHERE id = ? AND available = 1").get(entry.id);
+    const item = await db.prepare("SELECT id, name, price FROM menu_items WHERE id = ? AND available = 1").get(entry.id);
     if (!item) return res.status(400).json({ error: "One of your items is no longer available. Refresh the menu and try again." });
     normalized.push({ ...item, quantity: entry.quantity });
   }
@@ -593,42 +618,53 @@ app.post("/api/orders", (req, res) => {
   let discount = 0;
   if (couponCode) {
     if (!/^[A-Z0-9_-]{3,30}$/.test(couponCode)) return res.status(400).json({ error: "Enter a valid coupon code." });
-    const coupon = db.prepare("SELECT discount_percent FROM coupons WHERE code=? AND active=1 AND (expires_at IS NULL OR expires_at>=?)").get(couponCode, dateInDhaka());
+    const coupon = await db.prepare("SELECT discount_percent FROM coupons WHERE code=? AND active=1 AND (expires_at IS NULL OR expires_at>=?)").get(couponCode, dateInDhaka());
     if (!coupon) return res.status(400).json({ error: "That coupon is unavailable or has expired." });
     discount = Math.round(subtotal * coupon.discount_percent / 100);
   }
   const total = subtotal - discount;
   const orderId = `SC-${randomBytes(16).toString("hex").toUpperCase()}`;
-  const saveOrder = db.transaction(() => {
-    db.prepare("INSERT INTO orders (id, table_id, table_number, customer_name, instructions, subtotal, discount, coupon_code, total) VALUES (?,?,?,?,?,?,?,?,?)").run(orderId, table.id, tableNumber, customerName.trim(), instructions.trim(), subtotal, discount, couponCode, total);
-    const addItem = db.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price) VALUES (?,?,?,?,?)");
-    for (const item of normalized) addItem.run(orderId, item.id, item.name, item.quantity, item.price);
-  });
-  saveOrder();
+  if (isVercel) {
+    await db.transaction(async (tx) => {
+      await tx.prepare("INSERT INTO orders (id, table_id, table_number, customer_name, instructions, subtotal, discount, coupon_code, total) VALUES (?,?,?,?,?,?,?,?,?)").run(orderId, table.id, tableNumber, customerName.trim(), instructions.trim(), subtotal, discount, couponCode, total);
+      for (const item of normalized) {
+        await tx.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price) VALUES (?,?,?,?,?)").run(orderId, item.id, item.name, item.quantity, item.price);
+      }
+    })();
+  } else {
+    const saveOrder = db.transaction(() => {
+      db.prepare("INSERT INTO orders (id, table_id, table_number, customer_name, instructions, subtotal, discount, coupon_code, total) VALUES (?,?,?,?,?,?,?,?,?)").run(orderId, table.id, tableNumber, customerName.trim(), instructions.trim(), subtotal, discount, couponCode, total);
+      const addItem = db.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price) VALUES (?,?,?,?,?)");
+      for (const item of normalized) addItem.run(orderId, item.id, item.name, item.quantity, item.price);
+    });
+    saveOrder();
+  }
   res.status(201).json({ id: orderId, status: "New Order", subtotal, discount, couponCode, total, tableNumber });
 });
-app.get("/api/orders/:id", (req, res) => {
+app.get("/api/orders/:id", async (req, res) => {
   if (!/^SC-[A-F0-9]{32}$/.test(req.params.id)) return res.status(404).json({ error: "Order not found." });
-  const order = db.prepare("SELECT status FROM orders WHERE id=?").get(req.params.id);
+  const order = await db.prepare("SELECT status FROM orders WHERE id=?").get(req.params.id);
   if (!order) return res.status(404).json({ error: "Order not found." });
   res.json(order);
 });
 
-app.post("/api/admin/login", (req, res) => {
+app.post("/api/admin/login", async (req, res) => {
   const { email, password } = req.body || {};
   if (typeof email !== "string" || typeof password !== "string" || email.length > 254 || password.length > 200) return res.status(400).json({ error: "Enter a valid email and password." });
   const key = req.ip;
+  if (isVercel && !await allowRate(`admin-login:${key}`, 5, 15 * 60 * 1000)) return res.status(429).json({ error: "Too many sign-in attempts. Try again in 15 minutes." });
   const attempt = failedLogins.get(key);
-  if (attempt?.blockedUntil && attempt.blockedUntil > Date.now()) return res.status(429).json({ error: "Too many sign-in attempts. Try again in 15 minutes." });
+  if (!isVercel && attempt?.blockedUntil && attempt.blockedUntil > Date.now()) return res.status(429).json({ error: "Too many sign-in attempts. Try again in 15 minutes." });
   const validPassword = bcrypt.compareSync(password, passwordHash);
   if (email.toLowerCase() !== adminEmail.toLowerCase() || !validPassword) {
     const current = attempt?.blockedUntil && attempt.blockedUntil <= Date.now() ? { count: 0 } : (attempt || { count: 0 });
     current.count += 1;
     if (current.count >= 5) current.blockedUntil = Date.now() + 15 * 60 * 1000;
-    failedLogins.set(key, current);
+    if (!isVercel) failedLogins.set(key, current);
     return res.status(current.blockedUntil ? 429 : 401).json({ error: current.blockedUntil ? "Too many sign-in attempts. Try again in 15 minutes." : "Email or password is incorrect." });
   }
-  failedLogins.delete(key);
+  if (isVercel) await db.prepare("DELETE FROM rate_limits WHERE key=?").run(`admin-login:${key}`);
+  else failedLogins.delete(key);
   req.session.regenerate((error) => {
     if (error) return res.status(500).json({ error: "Unable to start a secure session." });
     req.session.admin = true;
@@ -637,14 +673,14 @@ app.post("/api/admin/login", (req, res) => {
 });
 app.post("/api/admin/logout", requireAdmin, (req, res) => req.session.destroy((error) => error ? res.status(500).json({ error: "Unable to end your session." }) : res.json({ ok: true })));
 app.get("/api/admin/session", (req, res) => res.json({ authenticated: Boolean(req.session.admin), email: req.session.admin ? adminEmail : null }));
-app.get("/api/admin/site-settings", requireAdmin, (_req, res) => res.json(readSiteSettings()));
-app.put("/api/admin/site-settings", requireAdmin, (req, res) => {
+app.get("/api/admin/site-settings", requireAdmin, async (_req, res) => res.json(await readSiteSettings()));
+app.put("/api/admin/site-settings", requireAdmin, async (req, res) => {
   const error = validateSiteSettings(req.body);
   if (error) return res.status(400).json({ error });
-  db.prepare("UPDATE website_settings SET settings=? WHERE id=1").run(JSON.stringify(req.body));
-  res.json(readSiteSettings());
+  await db.prepare("UPDATE website_settings SET settings=? WHERE id=1").run(JSON.stringify(req.body));
+  res.json(await readSiteSettings());
 });
-app.get("/api/admin/reviews", requireAdmin, (req, res) => {
+app.get("/api/admin/reviews", requireAdmin, async (req, res) => {
   const status = req.query.status;
   const itemId = req.query.itemId ? Number(req.query.itemId) : null;
   if (status && !["all", "pending", "approved", "rejected"].includes(status)) return res.status(400).json({ error: "Choose a valid review status." });
@@ -654,7 +690,7 @@ app.get("/api/admin/reviews", requireAdmin, (req, res) => {
   if (status && status !== "all") { conditions.push("r.status=?"); values.push(status); }
   if (itemId) { conditions.push("r.menu_item_id=?"); values.push(itemId); }
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-  res.json(db.prepare(`
+  res.json(await db.prepare(`
     SELECT r.id,r.menu_item_id AS menuItemId,COALESCE(m.name,r.menu_item_name) AS itemName,
       r.customer_name AS customerName,r.rating,r.content,r.photo_url AS photoUrl,r.verified,
       r.is_demo=1 AS isDemo,r.status,r.created_at AS createdAt
@@ -662,15 +698,15 @@ app.get("/api/admin/reviews", requireAdmin, (req, res) => {
     ${where} ORDER BY r.created_at DESC,r.id DESC
   `).all(...values));
 });
-app.get("/api/admin/reviews/summary", requireAdmin, (_req, res) => {
-  const total = db.prepare(`
+app.get("/api/admin/reviews/summary", requireAdmin, async (_req, res) => {
+  const total = await db.prepare(`
     SELECT COUNT(CASE WHEN status='approved' AND is_demo=0 THEN 1 END) AS totalReviews,
       COALESCE(AVG(CASE WHEN status='approved' AND is_demo=0 THEN rating END),0) AS averageRating,
       COUNT(CASE WHEN status='pending' AND is_demo=0 THEN 1 END) AS pendingReviews,
       COUNT(CASE WHEN is_demo=1 THEN 1 END) AS demoReviewCount
     FROM customer_reviews
   `).get();
-  const items = db.prepare(`
+  const items = await db.prepare(`
     SELECT m.id,m.name,m.available,COALESCE(AVG(CASE WHEN r.status='approved' AND r.is_demo=0 THEN r.rating END),0) AS averageRating,
       COUNT(CASE WHEN r.status='approved' AND r.is_demo=0 THEN r.id END) AS reviewCount
     FROM menu_items m LEFT JOIN customer_reviews r ON r.menu_item_id=m.id
@@ -678,25 +714,25 @@ app.get("/api/admin/reviews/summary", requireAdmin, (_req, res) => {
   `).all();
   res.json({ ...total, items });
 });
-app.patch("/api/admin/reviews/:id", requireAdmin, (req, res) => {
+app.patch("/api/admin/reviews/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const { status } = req.body || {};
   if (!Number.isInteger(id) || id < 1 || !["pending", "approved", "rejected"].includes(status)) return res.status(400).json({ error: "Choose a valid review status." });
-  const result = db.prepare("UPDATE customer_reviews SET status=? WHERE id=?").run(status, id);
+  const result = await db.prepare("UPDATE customer_reviews SET status=? WHERE id=?").run(status, id);
   if (!result.changes) return res.status(404).json({ error: "Review not found." });
   res.json({ id, status });
 });
-app.delete("/api/admin/reviews/:id", requireAdmin, (req, res) => {
+app.delete("/api/admin/reviews/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Choose a valid review." });
-  const result = db.prepare("DELETE FROM customer_reviews WHERE id=?").run(id);
+  const result = await db.prepare("DELETE FROM customer_reviews WHERE id=?").run(id);
   if (!result.changes) return res.status(404).json({ error: "Review not found." });
   res.json({ ok: true });
 });
-app.get("/api/admin/dashboard", requireAdmin, (_req, res) => {
+app.get("/api/admin/dashboard", requireAdmin, async (_req, res) => {
   const today = dateInDhaka();
   const weekStart = dateInDhaka(new Date(Date.now() - 6 * 86400000));
-  const stats = db.prepare(`
+  const stats = await db.prepare(`
     SELECT
       COALESCE(SUM(CASE WHEN date(o.created_at,'+6 hours') = ? AND o.status != 'Cancelled' THEN o.total END),0) AS revenue,
       COALESCE(SUM(CASE WHEN date(o.created_at,'+6 hours') = ? THEN 1 ELSE 0 END),0) AS orders,
@@ -705,119 +741,125 @@ app.get("/api/admin/dashboard", requireAdmin, (_req, res) => {
       (SELECT COUNT(*) FROM cafe_tables WHERE active = 1) AS activeTables
     FROM orders o
   `).get(today, today, today);
-  const sales = db.prepare(`
+  const sales = await db.prepare(`
     SELECT date(created_at,'+6 hours') AS day, COALESCE(SUM(CASE WHEN status != 'Cancelled' THEN total ELSE 0 END),0) AS revenue
     FROM orders WHERE date(created_at,'+6 hours') >= ? GROUP BY date(created_at,'+6 hours') ORDER BY day
   `).all(weekStart);
-  const recentOrders = db.prepare(`
+  const itemAggregation = isVercel
+    ? "(SELECT COALESCE(json_agg(json_build_object('name', oi.item_name, 'quantity', oi.quantity)), '[]'::json) FROM order_items oi WHERE oi.order_id = o.id)"
+    : "(SELECT json_group_array(json_object('name', oi.item_name, 'quantity', oi.quantity)) FROM order_items oi WHERE oi.order_id = o.id)";
+  const recentOrders = (await db.prepare(`
     SELECT o.id, o.table_number AS tableNumber, o.customer_name AS customerName, o.instructions, o.subtotal, o.discount, o.coupon_code AS couponCode, o.total, o.status, o.created_at AS createdAt,
-      (SELECT json_group_array(json_object('name', oi.item_name, 'quantity', oi.quantity)) FROM order_items oi WHERE oi.order_id = o.id) AS items
+      ${itemAggregation} AS items
     FROM orders o ORDER BY o.created_at DESC LIMIT 20
-  `).all().map((order) => ({ ...order, items: JSON.parse(order.items) }));
-  const popular = db.prepare(`
+  `).all()).map((order) => ({
+    ...order,
+    items: Array.isArray(order.items) ? order.items : JSON.parse(order.items || "[]"),
+  }));
+  const popular = await db.prepare(`
     SELECT item_name AS name, SUM(quantity) AS quantity FROM order_items
     GROUP BY item_name ORDER BY quantity DESC LIMIT 5
   `).all();
   res.json({ ...stats, profit: stats.revenue - stats.expenses, sales, recentOrders, popular, statuses });
 });
-app.patch("/api/admin/orders/:id", requireAdmin, (req, res) => {
+app.patch("/api/admin/orders/:id", requireAdmin, async (req, res) => {
   if (!statuses.includes(req.body?.status)) return res.status(400).json({ error: "Choose a valid order status." });
-  const result = db.prepare("UPDATE orders SET status = ? WHERE id = ?").run(req.body.status, req.params.id);
+  const result = await db.prepare("UPDATE orders SET status = ? WHERE id = ?").run(req.body.status, req.params.id);
   if (!result.changes) return res.status(404).json({ error: "Order not found." });
   res.json({ ok: true });
 });
-app.get("/api/admin/menu", requireAdmin, (_req, res) => res.json(db.prepare("SELECT * FROM menu_items ORDER BY id DESC").all()));
-app.post("/api/admin/upload", requireAdmin, imageUpload.single("image"), verifyImageUpload, (req, res) => {
+app.get("/api/admin/menu", requireAdmin, async (_req, res) => res.json(await db.prepare("SELECT * FROM menu_items ORDER BY id DESC").all()));
+app.post("/api/admin/upload", requireAdmin, imageUpload.single("image"), verifyImageUpload, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "Choose an image to upload." });
-  res.status(201).json({ url: `/uploads/${req.file.filename}` });
+  res.status(201).json({ url: await saveUploadedImage(req.file) });
 });
-app.post("/api/admin/menu", requireAdmin, (req, res) => {
+app.post("/api/admin/menu", requireAdmin, async (req, res) => {
   const { name, category, description = "", price, image = "", featured = false, available = true } = req.body || {};
   if (typeof name !== "string" || !name.trim() || name.length > 100 || !categories.includes(category) || !money(price) || price > 1000000000 || typeof description !== "string" || description.length > 300 || typeof image !== "string" || image.length > 500 || typeof featured !== "boolean" || typeof available !== "boolean") return res.status(400).json({ error: "Please enter a valid menu item." });
-  const result = db.prepare("INSERT INTO menu_items (name,category,description,price,image,featured,available) VALUES (?,?,?,?,?,?,?)").run(name.trim(), category, description.trim(), price, image.trim(), Number(Boolean(featured)), Number(Boolean(available)));
+  const result = await db.prepare("INSERT INTO menu_items (name,category,description,price,image,featured,available) VALUES (?,?,?,?,?,?,?)").run(name.trim(), category, description.trim(), price, image.trim(), Number(Boolean(featured)), Number(Boolean(available)));
   res.status(201).json({ id: result.lastInsertRowid });
 });
-app.patch("/api/admin/menu/:id", requireAdmin, (req, res) => {
+app.patch("/api/admin/menu/:id", requireAdmin, async (req, res) => {
   const { name, category, description = "", price, image = "", featured = false, available = true } = req.body || {};
   if (typeof name !== "string" || !name.trim() || name.length > 100 || !categories.includes(category) || !money(price) || price > 1000000000 || typeof description !== "string" || description.length > 300 || typeof image !== "string" || image.length > 500 || typeof featured !== "boolean" || typeof available !== "boolean") return res.status(400).json({ error: "Please enter a valid menu item." });
-  const result = db.prepare("UPDATE menu_items SET name=?,category=?,description=?,price=?,image=?,featured=?,available=? WHERE id=?").run(name.trim(), category, description.trim(), price, image.trim(), Number(Boolean(featured)), Number(Boolean(available)), req.params.id);
+  const result = await db.prepare("UPDATE menu_items SET name=?,category=?,description=?,price=?,image=?,featured=?,available=? WHERE id=?").run(name.trim(), category, description.trim(), price, image.trim(), Number(Boolean(featured)), Number(Boolean(available)), req.params.id);
   if (!result.changes) return res.status(404).json({ error: "Menu item not found." });
   res.json({ ok: true });
 });
-app.delete("/api/admin/menu/:id", requireAdmin, (req, res) => {
-  const result = db.prepare("DELETE FROM menu_items WHERE id=?").run(req.params.id);
+app.delete("/api/admin/menu/:id", requireAdmin, async (req, res) => {
+  const result = await db.prepare("DELETE FROM menu_items WHERE id=?").run(req.params.id);
   if (!result.changes) return res.status(404).json({ error: "Menu item not found." });
   res.json({ ok: true });
 });
-app.get("/api/admin/coupons", requireAdmin, (_req, res) => res.json(db.prepare("SELECT code,discount_percent AS discountPercent,active,expires_at AS expiresAt FROM coupons ORDER BY code").all()));
-app.post("/api/admin/coupons", requireAdmin, (req, res) => {
+app.get("/api/admin/coupons", requireAdmin, async (_req, res) => res.json(await db.prepare("SELECT code,discount_percent AS discountPercent,active,expires_at AS expiresAt FROM coupons ORDER BY code").all()));
+app.post("/api/admin/coupons", requireAdmin, async (req, res) => {
   const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
   const { discountPercent, active = true, expiresAt = null } = req.body || {};
   if (!/^[A-Z0-9_-]{3,30}$/.test(code) || !Number.isInteger(discountPercent) || discountPercent < 1 || discountPercent > 90 || typeof active !== "boolean" || (expiresAt !== null && !validDate(expiresAt))) return res.status(400).json({ error: "Please enter valid coupon details." });
   try {
-    db.prepare("INSERT INTO coupons (code,discount_percent,active,expires_at) VALUES (?,?,?,?)").run(code, discountPercent, Number(active), expiresAt);
+    await db.prepare("INSERT INTO coupons (code,discount_percent,active,expires_at) VALUES (?,?,?,?)").run(code, discountPercent, Number(active), expiresAt);
     res.status(201).json({ code });
   } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_PRIMARYKEY") return res.status(409).json({ error: "That coupon code already exists." });
+    if (["SQLITE_CONSTRAINT_PRIMARYKEY", "23505"].includes(error.code)) return res.status(409).json({ error: "That coupon code already exists." });
     throw error;
   }
 });
-app.patch("/api/admin/coupons/:code", requireAdmin, (req, res) => {
+app.patch("/api/admin/coupons/:code", requireAdmin, async (req, res) => {
   const code = req.params.code.toUpperCase();
   const { discountPercent, active, expiresAt = null } = req.body || {};
   if (!Number.isInteger(discountPercent) || discountPercent < 1 || discountPercent > 90 || typeof active !== "boolean" || (expiresAt !== null && !validDate(expiresAt))) return res.status(400).json({ error: "Please enter valid coupon details." });
-  const result = db.prepare("UPDATE coupons SET discount_percent=?,active=?,expires_at=? WHERE code=?").run(discountPercent, Number(active), expiresAt, code);
+  const result = await db.prepare("UPDATE coupons SET discount_percent=?,active=?,expires_at=? WHERE code=?").run(discountPercent, Number(active), expiresAt, code);
   if (!result.changes) return res.status(404).json({ error: "Coupon not found." });
   res.json({ ok: true });
 });
-app.delete("/api/admin/coupons/:code", requireAdmin, (req, res) => {
+app.delete("/api/admin/coupons/:code", requireAdmin, async (req, res) => {
   if (req.params.code.toUpperCase() === "ROYAL10") return res.status(400).json({ error: "The starter offer cannot be deleted; you can pause it instead." });
-  const result = db.prepare("DELETE FROM coupons WHERE code=?").run(req.params.code.toUpperCase());
+  const result = await db.prepare("DELETE FROM coupons WHERE code=?").run(req.params.code.toUpperCase());
   if (!result.changes) return res.status(404).json({ error: "Coupon not found." });
   res.json({ ok: true });
 });
-app.get("/api/admin/tables", requireAdmin, (_req, res) => res.json(db.prepare("SELECT id,table_number,active FROM cafe_tables ORDER BY table_number").all()));
-app.post("/api/admin/tables", requireAdmin, (req, res) => {
+app.get("/api/admin/tables", requireAdmin, async (_req, res) => res.json(await db.prepare("SELECT id,table_number,active FROM cafe_tables ORDER BY table_number").all()));
+app.post("/api/admin/tables", requireAdmin, async (req, res) => {
   const tableNumber = String(req.body?.tableNumber || "");
   if (!/^\d{2}$/.test(tableNumber)) return res.status(400).json({ error: "Table numbers must use two digits." });
   try {
-    const result = db.prepare("INSERT INTO cafe_tables (table_number) VALUES (?)").run(tableNumber);
+    const result = await db.prepare("INSERT INTO cafe_tables (table_number) VALUES (?)").run(tableNumber);
     res.status(201).json({ id: result.lastInsertRowid });
   } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That table number already exists." });
+    if (["SQLITE_CONSTRAINT_UNIQUE", "23505"].includes(error.code)) return res.status(409).json({ error: "That table number already exists." });
     throw error;
   }
 });
-app.patch("/api/admin/tables/:id", requireAdmin, (req, res) => {
+app.patch("/api/admin/tables/:id", requireAdmin, async (req, res) => {
   const { active, tableNumber } = req.body || {};
   if (typeof active === "boolean" && tableNumber === undefined) {
-    const result = db.prepare("UPDATE cafe_tables SET active=? WHERE id=?").run(Number(active), req.params.id);
+    const result = await db.prepare("UPDATE cafe_tables SET active=? WHERE id=?").run(Number(active), req.params.id);
     if (!result.changes) return res.status(404).json({ error: "Table not found." });
     return res.json({ ok: true });
   }
   if (typeof tableNumber !== "string" || !/^\d{2}$/.test(tableNumber)) return res.status(400).json({ error: "Use a two-digit table number." });
   try {
-    const result = db.prepare("UPDATE cafe_tables SET table_number=? WHERE id=?").run(tableNumber, req.params.id);
+    const result = await db.prepare("UPDATE cafe_tables SET table_number=? WHERE id=?").run(tableNumber, req.params.id);
     if (!result.changes) return res.status(404).json({ error: "Table not found." });
     res.json({ ok: true });
   } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return res.status(409).json({ error: "That table number already exists." });
+    if (["SQLITE_CONSTRAINT_UNIQUE", "23505"].includes(error.code)) return res.status(409).json({ error: "That table number already exists." });
     throw error;
   }
 });
-app.get("/api/admin/expenses", requireAdmin, (_req, res) => res.json(db.prepare("SELECT * FROM expenses ORDER BY date DESC,id DESC").all()));
-app.get("/api/admin/finance", requireAdmin, (_req, res) => {
+app.get("/api/admin/expenses", requireAdmin, async (_req, res) => res.json(await db.prepare("SELECT * FROM expenses ORDER BY date DESC,id DESC").all()));
+app.get("/api/admin/finance", requireAdmin, async (_req, res) => {
   const today = dateInDhaka();
   const monthStart = `${today.slice(0, 7)}-01`;
   const weekStart = dateInDhaka(new Date(Date.now() - 6 * 86400000));
-  const revenue = db.prepare(`
+  const revenue = await db.prepare(`
     SELECT
       COALESCE(SUM(CASE WHEN date(created_at,'+6 hours')=? AND status!='Cancelled' THEN total ELSE 0 END),0) AS daily,
       COALESCE(SUM(CASE WHEN date(created_at,'+6 hours')>=? AND status!='Cancelled' THEN total ELSE 0 END),0) AS weekly,
       COALESCE(SUM(CASE WHEN date(created_at,'+6 hours')>=? AND status!='Cancelled' THEN total ELSE 0 END),0) AS monthly
     FROM orders
   `).get(today, weekStart, monthStart);
-  const costs = db.prepare(`
+  const costs = await db.prepare(`
     SELECT
       COALESCE(SUM(CASE WHEN date=? THEN amount ELSE 0 END),0) AS daily,
       COALESCE(SUM(CASE WHEN date>=? AND date<=? THEN amount ELSE 0 END),0) AS weekly,
@@ -826,25 +868,25 @@ app.get("/api/admin/finance", requireAdmin, (_req, res) => {
   `).get(today, weekStart, today, monthStart, today);
   res.json({ revenue, expenses: costs, profit: { daily: revenue.daily - costs.daily, weekly: revenue.weekly - costs.weekly, monthly: revenue.monthly - costs.monthly } });
 });
-app.post("/api/admin/expenses", requireAdmin, (req, res) => {
+app.post("/api/admin/expenses", requireAdmin, async (req, res) => {
   const { title, amount, category, date, description = "" } = req.body || {};
   if (typeof title !== "string" || !title.trim() || title.length > 100 || !money(amount) || amount > 1000000000 || typeof category !== "string" || !["Ingredients","Utilities","Payroll","Rent","Other"].includes(category) || !validDate(date) || typeof description !== "string" || description.length > 300) return res.status(400).json({ error: "Please enter valid expense details." });
-  const result = db.prepare("INSERT INTO expenses (title,amount,category,date,description) VALUES (?,?,?,?,?)").run(title.trim(), amount, category, date, description.trim());
+  const result = await db.prepare("INSERT INTO expenses (title,amount,category,date,description) VALUES (?,?,?,?,?)").run(title.trim(), amount, category, date, description.trim());
   res.status(201).json({ id: result.lastInsertRowid });
 });
-app.delete("/api/admin/expenses/:id", requireAdmin, (req, res) => {
-  const result = db.prepare("DELETE FROM expenses WHERE id=?").run(req.params.id);
+app.delete("/api/admin/expenses/:id", requireAdmin, async (req, res) => {
+  const result = await db.prepare("DELETE FROM expenses WHERE id=?").run(req.params.id);
   if (!result.changes) return res.status(404).json({ error: "Expense not found." });
   res.json({ ok: true });
 });
 
-app.get("/robots.txt", (_req, res) => {
-  const lines = ["User-agent: *", "Allow: /", "Disallow: /api/"];
+app.get(["/robots.txt", "/api/robots"], (_req, res) => {
+  const lines = ["User-agent: *", "Allow: /", "Disallow: /api/", "Disallow: /admin"];
   if (publicSiteOrigin) lines.push(`Sitemap: ${publicSiteOrigin}/sitemap.xml`);
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.type("text/plain").send(`${lines.join("\n")}\n`);
 });
-app.get("/sitemap.xml", (_req, res) => {
+app.get(["/sitemap.xml", "/api/sitemap"], (_req, res) => {
   if (!publicSiteOrigin) return res.status(503).type("text/plain").send("Set SITE_URL to the production HTTPS origin to generate the sitemap.");
   const urls = ["/", "/story", "/reviews", "/visit"]
     .map((route) => `<url><loc>${publicSiteOrigin}${route}</loc></url>`)
@@ -854,7 +896,7 @@ app.get("/sitemap.xml", (_req, res) => {
 });
 
 const productionPath = path.resolve(__dirname, "../dist");
-if (process.env.NODE_ENV === "production") {
+if (process.env.NODE_ENV === "production" && !isVercel) {
   const productionIndexPath = path.join(productionPath, "index.html");
   const productionIndex = fs.readFileSync(productionIndexPath, "utf8");
   const pageMetadata = {
@@ -897,9 +939,9 @@ if (process.env.NODE_ENV === "production") {
     const pattern = new RegExp(`<meta\\s+${attribute}="${key}"\\s+content="[^"]*"\\s*\\/?>`);
     return pattern.test(html) ? html.replace(pattern, tag) : html.replace("</head>", `  ${tag}\n  </head>`);
   };
-  const makeStructuredData = (route) => {
+  const makeStructuredData = async (route) => {
     if (!publicSiteOrigin || route === "/admin" || !pageMetadata[route]) return "";
-    const settings = readSiteSettings();
+      const settings = await readSiteSettings();
     const address = settings.address && !settings.address.toLowerCase().includes("not set") ? settings.address : "";
     const weekdays = {
       Saturday: "https://schema.org/Saturday",
@@ -950,7 +992,7 @@ if (process.env.NODE_ENV === "production") {
       },
     ];
     if (route === "/" || route === "/menu") {
-      const menuItems = db.prepare("SELECT name,category,description,price,image FROM menu_items WHERE available=1 ORDER BY id").all();
+      const menuItems = await db.prepare("SELECT name,category,description,price,image FROM menu_items WHERE available=1 ORDER BY id").all();
       const categories = [...new Set(menuItems.map((item) => item.category))];
       graph.push({
         "@type": "Menu",
@@ -982,7 +1024,7 @@ if (process.env.NODE_ENV === "production") {
     return JSON.stringify({ "@context": "https://schema.org", "@graph": graph })
       .replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
   };
-  const renderPage = (route, cspNonce) => {
+  const renderPage = async (route, cspNonce) => {
     const metadata = pageMetadata[route] || {
       title: "Page Not Found | SHAHI CAFE",
       description: "This SHAHI CAFE page could not be found.",
@@ -1005,7 +1047,7 @@ if (process.env.NODE_ENV === "production") {
       html = upsertMeta(html, "name", "twitter:image", `${publicSiteOrigin}${metadata.image}`);
       html = html.replace("</head>", `  <link rel="canonical" href="${publicSiteOrigin}${canonicalRoute}" />\n  </head>`);
     }
-    const jsonLd = makeStructuredData(route);
+    const jsonLd = await makeStructuredData(route);
     if (jsonLd) html = html.replace("</head>", `  <script id="shahi-structured-data" nonce="${cspNonce}" type="application/ld+json">${jsonLd}</script>\n  </head>`);
     return html;
   };
@@ -1017,20 +1059,23 @@ if (process.env.NODE_ENV === "production") {
       else if (relativePath.startsWith("assets/")) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     },
   }));
-  app.use((req, res, next) => {
+  app.use(async (req, res, next) => {
     if (req.method !== "GET" || req.path.startsWith("/api/") || path.extname(req.path)) return next();
     const clientRoutes = new Set(["/", "/menu", "/story", "/reviews", "/visit", "/admin"]);
     const isKnownRoute = clientRoutes.has(req.path);
     if (!isKnownRoute || req.path === "/admin") res.setHeader("X-Robots-Tag", "noindex, nofollow");
     res.setHeader("Cache-Control", "no-cache");
-    res.status(isKnownRoute ? 200 : 404).type("html").send(renderPage(req.path, res.locals.cspNonce));
+    res.status(isKnownRoute ? 200 : 404).type("html").send(await renderPage(req.path, res.locals.cspNonce));
   });
 }
 app.use("/api", (_req, res) => res.status(404).json({ error: "API endpoint not found." }));
 app.use((error, _req, res, _next) => {
   console.error(error);
-  if (error instanceof multer.MulterError) return res.status(400).json({ error: error.code === "LIMIT_FILE_SIZE" ? "Images must be smaller than 5 MB." : "Unable to process this image upload." });
+  if (error instanceof multer.MulterError) return res.status(400).json({ error: error.code === "LIMIT_FILE_SIZE" ? "Images must be smaller than 4 MB." : "Unable to process this image upload." });
   if (error.status === 400) return res.status(400).json({ error: error.message });
+  if (error.status === 502) return res.status(502).json({ error: error.message });
   res.status(500).json({ error: "Something went wrong. Please try again." });
 });
-app.listen(port, () => console.log(`SHAHI CAFE API listening on http://localhost:${port}`));
+if (!isVercel) app.listen(port, () => console.log(`SHAHI CAFE API listening on http://localhost:${port}`));
+
+export default app;

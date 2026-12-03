@@ -8,7 +8,7 @@ SHAHI CAFE is a responsive cafe website and restaurant operations app. Guests ca
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Express](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)](https://expressjs.com/)
-[![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
+[![SQLite](https://img.shields.io/badge/Local%20Database-SQLite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
 
 ## Contents
 
@@ -26,7 +26,7 @@ SHAHI CAFE is a responsive cafe website and restaurant operations app. Guests ca
 
 ## Project overview
 
-The project combines a public-facing cafe website with an Express API and a SQLite-backed admin dashboard. It uses SHAHI CAFE's espresso, cream, and gold visual identity, Bangladeshi Taka (৳) prices, and locally stored cafe and menu photography.
+The project combines a public-facing cafe website with an Express API and an admin dashboard. Local development uses SQLite; the Vercel deployment uses Supabase PostgreSQL and Supabase Storage for persistent serverless data. It uses SHAHI CAFE's espresso, cream, and gold visual identity, Bangladeshi Taka (৳) prices, and locally bundled cafe and menu photography.
 
 The public pages include the home page, menu, Our Story, Reviews, and Visit Us. Contact, address, opening-hours, map, and social details are managed in the dashboard; unset details are shown as placeholders rather than invented business information.
 
@@ -74,7 +74,7 @@ Ten clearly labeled demo reviews are seeded once so the menu has example review 
 
 The application currently includes:
 
-- Admin authentication and backend-protected admin API routes; passwords are checked using bcrypt, and admin sessions are stored in SQLite.
+- Admin authentication and backend-protected admin API routes; passwords are checked using bcrypt, and sessions use the configured database.
 - `HttpOnly`/`SameSite` session cookies, with `Secure` enabled for HTTPS production requests, plus login throttling.
 - Request validation, server-calculated order totals, same-origin checks for mutations, and rate limits on sensitive endpoints.
 - Random public order-tracking identifiers; the public tracking endpoint returns order status rather than customer or order details.
@@ -88,10 +88,11 @@ These safeguards do not replace secure deployment configuration. Set private pro
 
 - **Frontend:** React 19, TypeScript, React Router, Lucide React, and CSS.
 - **Build tooling:** Vite 6.
-- **Backend:** Node.js 22+, Express 5, and `better-sqlite3`.
+- **Backend:** Node.js 22+, Express 5, and `better-sqlite3` for local development.
 - **Authentication and uploads:** `express-session`, `bcryptjs`, and Multer.
 - **QR codes:** `qrcode`.
-- **Database:** SQLite, created and seeded by the server on first startup.
+- **Database:** SQLite locally; PostgreSQL on Supabase in Vercel.
+- **Uploaded images:** Local disk locally; Supabase Storage in Vercel.
 
 ## Project structure
 
@@ -101,7 +102,10 @@ These safeguards do not replace secure deployment configuration. Set private pro
 │   ├── logo.png
 │   └── uploads/              # Bundled cafe/menu images and runtime uploads
 ├── server/
-│   └── index.js              # Express API, SQLite setup, and server-side SEO routes
+│   ├── index.js              # Express API and local SQLite setup
+│   └── postgres.js           # Supabase PostgreSQL schema and one-time seeds
+├── api/
+│   └── [...path].js          # Vercel serverless API entry point
 ├── src/
 │   ├── App.tsx               # Customer website, routing, cart, and admin application
 │   ├── admin-pages.tsx       # Admin settings and review management
@@ -116,10 +120,11 @@ These safeguards do not replace secure deployment configuration. Set private pro
 ├── package.json
 ├── package-lock.json
 ├── tsconfig.json
+├── vercel.json               # Vercel SPA routing and security headers
 └── vite.config.ts
 ```
 
-The SQLite database and customer/admin uploads are runtime data and are intentionally excluded from Git.
+The local SQLite database and runtime uploads are intentionally excluded from Git.
 
 ## Getting started
 
@@ -164,23 +169,35 @@ The `.env.example` file documents the supported variables. Keep real credentials
 | `NODE_ENV` | Set to `production` when running the deployed application. |
 | `SITE_URL` | Real production origin, used for server-side SEO and same-origin checks. Required in production. |
 | `VITE_SITE_URL` | The same production origin, provided before building to generate canonical and social metadata. |
-| `TRUST_PROXY_HOPS` | Number of trusted reverse proxies in front of Express; set to match the deployment. |
+| `TRUST_PROXY_HOPS` | Number of trusted reverse proxies in front of Express; use `1` on Vercel. |
+| `DATABASE_URL` | Supabase transaction-pooler PostgreSQL URL; Vercel only. |
+| `SUPABASE_URL` | Supabase project URL; Vercel only. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase service-role key. Never expose it with a `VITE_` prefix. |
+| `SUPABASE_STORAGE_BUCKET` | Public Supabase Storage bucket used for image uploads. |
 
 Do not use localhost as the production site URL. Until a real domain is configured, production sitemap and canonical URLs cannot be finalized.
 
 ## Database
 
-On first startup, the server creates `server/shahi.sqlite`, initializes the schema, and inserts the starter menu, tables, offers, and one-time demo reviews. No separate migration or database command is required for a fresh local setup.
+For local development, the server creates `server/shahi.sqlite`, initializes the schema, and inserts the starter menu, tables, offers, and one-time demo reviews. No separate database command is required.
 
-The database, its SQLite journal files, and runtime uploads are local application data. Back them up through your deployment's private data-storage process; do not commit them to the public repository.
+On Vercel, the API initializes its PostgreSQL schema and seeds initial data on first startup. Configure a Supabase **transaction pooler** connection string (port `6543`) as `DATABASE_URL`. Create a **public** Storage bucket named `shahi-uploads` (or use the value configured by `SUPABASE_STORAGE_BUCKET`) before image uploads. Existing local SQLite data is not automatically migrated to Supabase.
+
+The local database, its SQLite journal files, and runtime uploads are application data. They are intentionally excluded from Git.
 
 ## Production
 
-1. Set `NODE_ENV=production` and configure `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, `SESSION_SECRET`, and the verified HTTPS `SITE_URL` in the hosting environment.
-2. Set `VITE_SITE_URL` to that same origin **before** creating the frontend build.
-3. Configure `TRUST_PROXY_HOPS` to the actual trusted proxy count if TLS terminates before Express.
-4. Run `npm run build`, then `npm start`, and serve the application over HTTPS.
-5. Keep the SQLite database and user-uploaded images on persistent private storage appropriate for the host.
+### Vercel with Supabase
+
+1. Import the repository into Vercel and keep the project root at the repository root. `vercel.json` configures the Vite build, SPA deep links, API function, and security headers.
+2. Create a Supabase project and copy its transaction-pooler URL, project URL, and service-role key into Vercel's environment settings. Keep the service-role key server-only.
+3. Create a public Supabase Storage bucket named `shahi-uploads`.
+4. Configure all variables listed in `.env.example` in Vercel. Set `SITE_URL` and `VITE_SITE_URL` to the same real HTTPS production origin, and set `TRUST_PROXY_HOPS=1`.
+5. Redeploy after adding or changing environment variables. Vercel runs `npm run build`; the Express API uses Supabase PostgreSQL and Storage.
+
+The Supabase database starts empty and seeds the starter menu, tables, offers, and demo reviews on initialization. Existing local SQLite data must be migrated separately if it needs to be retained.
+
+For a traditional Node host, configure `NODE_ENV=production`, a stable session secret and HTTPS `SITE_URL`, run `npm run build`, then `npm start`. SQLite and uploaded images require persistent storage on that host.
 
 ## Screenshots
 
@@ -190,4 +207,5 @@ No screenshots are currently committed to this repository. Add real captures of 
 
 - Integrate an online payment provider if the cafe chooses to accept online payments.
 - Add automated end-to-end coverage for checkout, table QR sessions, and admin order workflows.
-- Configure and verify a production domain and deployment-specific persistent storage.
+- Migrate any existing local SQLite content needed in Supabase before launch.
+- Verify the production domain, environment settings, and Supabase Storage bucket after deployment.

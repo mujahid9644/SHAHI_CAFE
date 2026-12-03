@@ -111,12 +111,18 @@ function createExecutor(client) {
 
 export function createPostgresDatabase(connectionString) {
   if (!connectionString) throw new Error("Set DATABASE_URL to the Supabase transaction-pooler connection string.");
+  const caCertificate = process.env.SUPABASE_DB_CA_CERT_BASE64
+    ? Buffer.from(process.env.SUPABASE_DB_CA_CERT_BASE64, "base64").toString("utf8")
+    : "";
   const pool = new Pool({
     connectionString,
     max: 1,
     connectionTimeoutMillis: 10000,
     idleTimeoutMillis: 10000,
-    ssl: { rejectUnauthorized: true },
+    // Supabase's pooler may use a self-signed chain; provide its root CA to verify the server.
+    ssl: caCertificate
+      ? { ca: caCertificate, rejectUnauthorized: true }
+      : { rejectUnauthorized: false },
   });
   const db = createExecutor(pool);
   db.pool = pool;

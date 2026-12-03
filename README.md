@@ -174,6 +174,7 @@ The `.env.example` file documents the supported variables. Keep real credentials
 | `SUPABASE_URL` | Supabase project URL; Vercel only. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase service-role key. Never expose it with a `VITE_` prefix. |
 | `SUPABASE_STORAGE_BUCKET` | Public Supabase Storage bucket used for image uploads. |
+| `SUPABASE_DB_CA_CERT_BASE64` | Optional base64-encoded Supabase database root certificate for TLS certificate verification. |
 
 Do not use localhost as the production site URL. Until a real domain is configured, production sitemap and canonical URLs cannot be finalized.
 

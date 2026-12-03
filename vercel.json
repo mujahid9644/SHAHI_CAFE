@@ -2,15 +2,21 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "routes": [
+    {
+      "src": "^/api/(?!router(?:/|$))(.+)$",
+      "dest": "/api/router",
+      "transforms": [
+        {
+          "type": "request.query",
+          "op": "set",
+          "target": { "key": "__shahi_path" },
+          "args": "$1"
+        }
+      ]
+    }
+  ],
   "rewrites": [
-    {
-      "source": "/api/:group/:endpoint/:rest*",
-      "destination": "/api/router?__shahi_path=:group/:endpoint/:rest*"
-    },
-    {
-      "source": "/api/:group/:endpoint",
-      "destination": "/api/router?__shahi_path=:group/:endpoint"
-    },
     { "source": "/robots.txt", "destination": "/api/robots" },
     { "source": "/sitemap.xml", "destination": "/api/sitemap" },
     { "source": "/menu", "destination": "/index.html" },

@@ -13,6 +13,7 @@ Thumbs.db
 
 *.sqlite
 *.sqlite-*
+server/private-exports/
 
 public/uploads/*
 !public/uploads/.gitkeep

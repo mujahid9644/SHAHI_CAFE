@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import { Check, ExternalLink, ImagePlus, Save, Star, Trash2, X } from "lucide-react";
+import { Check, ExternalLink, ImagePlus, Save, Star, X } from "lucide-react";
 import { api, json } from "./api";
 import { handleImageError, imageUrl } from "./image-assets";
 import type { MenuItem, SiteSettings } from "./types";
@@ -159,26 +159,15 @@ export function ReviewManagement({ notify }: { notify: (message: string, tone?: 
       notify(error instanceof Error ? error.message : "Unable to update this review.", "error");
     }
   };
-  const remove = async (review: AdminReview) => {
-    if (!window.confirm(`Permanently delete the review for ${review.itemName}?`)) return;
-    try {
-      await api(`/api/admin/reviews/${review.id}`, { method: "DELETE" });
-      notify("Review deleted.");
-      await load();
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Unable to delete this review.", "error");
-    }
-  };
-
   return <div className="admin-page review-management-page">
-    <div className="admin-page-heading"><div><span className="eyebrow eyebrow-dark">CUSTOMER VOICE</span><h1>Review management</h1><p>Demo seed entries are labeled, unverified, removable, and excluded from customer ratings.</p></div></div>
+    <div className="admin-page-heading"><div><span className="eyebrow eyebrow-dark">CUSTOMER VOICE</span><h1>Review management</h1><p>Demo seed entries are labeled, unverified, and excluded from customer ratings.</p></div></div>
     <div className="review-admin-summary"><article><span>CAFE AVERAGE</span><strong>{summary?.totalReviews ? summary.averageRating.toFixed(1) : "—"}<small> / 5</small></strong></article><article><span>APPROVED REVIEWS</span><strong>{summary?.totalReviews || 0}</strong></article><article><span>AWAITING APPROVAL</span><strong>{summary?.pendingReviews || 0}</strong></article></div>
     <details className="review-rating-breakdown"><summary>Average ratings by menu item</summary><div>{summary?.items.map((item) => <span key={item.id}>{item.name}<strong>{item.reviewCount ? `${item.averageRating.toFixed(1)} / 5` : "No ratings"}<small>{item.reviewCount ? ` · ${item.reviewCount}` : ""}</small></strong></span>)}</div></details>
     <div className="review-admin-toolbar"><label>Status<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All reviews</option></select></label><label>Menu item<select value={itemId} onChange={(event) => setItemId(event.target.value)}><option value="">All items</option>{menu.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><span>{reviews.length} {reviews.length === 1 ? "review" : "reviews"}</span></div>
     {busy ? <div className="admin-loading">Loading customer reviews…</div> : !reviews.length ? <div className="admin-empty-state"><Star size={24} /><strong>No reviews in this view</strong><span>New customer submissions will appear here for moderation.</span></div> : <div className="admin-review-list">{reviews.map((review) => <article className="admin-review-card" key={review.id}>
       <div className="admin-review-image">{review.photoUrl ? <img src={imageUrl(review.photoUrl)} alt="Customer-submitted review" loading="lazy" onError={handleImageError} /> : <ImagePlus size={22} />}</div>
       <div className="admin-review-body"><div className="admin-review-meta"><span className={`review-status-pill review-status-${review.status}`}>{review.status}</span>{review.isDemo && <span className="demo-review-label">DEMO SEED · NOT A CUSTOMER</span>}<small>{new Date(`${review.createdAt.replace(" ", "T")}Z`).toLocaleString()}</small></div><h3>{review.itemName}</h3><div className="admin-review-customer"><strong>{review.customerName}</strong>{!review.isDemo && review.verified ? <span><Check size={12} /> Verified purchase</span> : null}<span className="admin-review-stars">{Array.from({ length: 5 }, (_, i) => <Star size={13} key={i} fill={i < review.rating ? "currentColor" : "none"} />)}</span></div><p>{review.content}</p>
-        <div className="admin-review-actions">{review.status !== "approved" && <button className="admin-approve-button" onClick={() => moderate(review, "approved")}><Check size={14} /> Approve</button>}{review.status !== "rejected" && <button className="admin-reject-button" onClick={() => moderate(review, "rejected")}><X size={14} /> Reject</button>}<button className="admin-delete-button" onClick={() => void remove(review)}><Trash2 size={14} /> Delete</button></div>
+        <div className="admin-review-actions">{review.status !== "approved" && <button className="admin-approve-button" onClick={() => moderate(review, "approved")}><Check size={14} /> Approve</button>}{review.status !== "rejected" && <button className="admin-reject-button" onClick={() => moderate(review, "rejected")}><X size={14} /> Reject</button>}</div>
       </div>
     </article>)}</div>}
   </div>;

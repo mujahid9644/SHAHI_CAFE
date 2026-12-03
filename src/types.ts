@@ -7,6 +7,7 @@ export type MenuItem = {
   image: string;
   available: number;
   featured: number;
+  unitCost?: number | null;
 };
 
 export type CafeTable = {
@@ -20,10 +21,50 @@ export type OrderItem = {
   quantity: number;
 };
 
+export type OrderMessage = {
+  id: string | number;
+  sender: "customer" | "admin";
+  content: string;
+  createdAt: string;
+  orderId?: string;
+  tableNumber?: string;
+  conversationId?: string;
+};
+
+export type OrderStatusEvent = {
+  status: string;
+  changedBy: "system" | "admin";
+  changedAt: string;
+};
+
+export type OrderThread = {
+  messages: OrderMessage[];
+  messageTopic: string;
+  statusHistory: OrderStatusEvent[];
+};
+
+export type TableMessageSession = {
+  tableNumber: string;
+  conversationId: string;
+  replyTopic: string;
+};
+
+export type TableMessageChannels = {
+  orderTopic: string;
+  tableTopic: string;
+};
+
 export type Order = {
   id: string;
   tableNumber: string;
+  orderType: "dine_in" | "online";
   customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  deliveryArea: string;
+  deliveryLatitude: number | null;
+  deliveryLongitude: number | null;
+  hasUnreadMessages: boolean;
   instructions: string;
   subtotal: number;
   discount: number;
@@ -42,13 +83,13 @@ export type Coupon = {
 };
 
 export type DashboardData = {
-  revenue: number;
+  confirmedOrderValue: number;
   orders: number;
   pending: number;
   expenses: number;
   activeTables: number;
-  profit: number;
-  sales: { day: string; revenue: number }[];
+  salesLessExpenses: number;
+  sales: { day: string; confirmedOrderValue: number }[];
   recentOrders: Order[];
   popular: { name: string; quantity: number }[];
   statuses: string[];
@@ -61,12 +102,66 @@ export type Expense = {
   category: string;
   date: string;
   description: string;
+  recordedBy: string | null;
 };
 
 export type FinanceReport = {
-  revenue: { daily: number; weekly: number; monthly: number };
-  expenses: { daily: number; weekly: number; monthly: number };
-  profit: { daily: number; weekly: number; monthly: number };
+  startDate: string;
+  endDate: string;
+  previousStartDate: string;
+  previousEndDate: string;
+  trackingStartedAt: string;
+  current: FinanceSummary;
+  previous: FinanceSummary;
+  trend: FinanceTrendPoint[];
+  previousTrend: FinanceTrendPoint[];
+  paymentMethods: { method: string; amount: number }[] | null;
+  costCoverage: { complete: boolean; missingItems: number };
+};
+
+export type FinanceSummary = {
+  grossSales: number;
+  discounts: number;
+  refunds: number | null;
+  netRevenue: number | null;
+  cogs: number | null;
+  expenses: number;
+  operatingExpenses: number;
+  grossProfit: number | null;
+  netProfit: number | null;
+  totalOrders: number;
+  averageOrderValue: number | null;
+  profitMargin: number | null;
+};
+
+export type FinanceTrendPoint = {
+  day: string;
+  grossSales: number;
+  netRevenue: number | null;
+  expenses: number;
+  cogs: number | null;
+};
+
+export type FinanceOrder = {
+  id: string;
+  tableNumber: string;
+  orderType: "dine_in" | "online";
+  createdAt: string;
+  total: number;
+  status: string;
+  paidBalance: number;
+};
+
+export type PaymentTransaction = {
+  id: string;
+  orderId: string;
+  transactionType: "payment" | "refund" | "void";
+  paymentMethod: string;
+  amount: number;
+  reference: string;
+  referenceTransactionId: string | null;
+  recordedBy: string;
+  createdAt: string;
 };
 
 export type SiteHours = Record<string, { open: string; close: string }>;

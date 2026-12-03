@@ -160,7 +160,7 @@ function ReviewForm({ item, requirePurchase, notify, onClose, onSubmitted }: { i
       setSaving(false);
     }
   };
-  return <div className="overlay modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+  return <div className="overlay review-overlay modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <form className="review-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="review-form-title">
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close review form"><X /></button>
       <span className="eyebrow eyebrow-dark">YOUR EXPERIENCE MATTERS</span><h2 id="review-form-title">Review {item.name}</h2><p className="review-dialog-note">Your review will appear after our team approves it.</p>
@@ -180,7 +180,7 @@ function ReviewListDialog({ item, onClose }: { item: MenuReviewSummary; onClose:
   useEffect(() => {
     api<CustomerReview[]>(`/api/reviews/items/${item.id}`).then(setReviews).catch((reason: Error) => setError(reason.message));
   }, [item.id]);
-  return <div className="overlay modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+  return <div className="overlay review-overlay modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <div className="review-dialog review-list-dialog" role="dialog" aria-modal="true" aria-labelledby="review-list-title"><button className="modal-close" onClick={onClose} aria-label="Close reviews"><X /></button>
       <span className="eyebrow eyebrow-dark">CUSTOMER NOTES & DEMO EXAMPLES</span><h2 id="review-list-title">Reviews for {item.name}</h2>
       {error ? <div className="empty-menu">{error}</div> : !reviews.length ? <div className="review-empty-state"><Star size={24} /><strong>No approved reviews yet</strong><span>Be the first to share your experience.</span></div> : <div className="review-list">{reviews.map((review) => <article key={review.id} className="customer-review"><div className="customer-review-heading"><div><strong>{review.customerName}</strong>{review.isDemo && <span className="demo-review-label">DEMO · NOT CUSTOMER FEEDBACK</span>}{!review.isDemo && review.verified && <span className="verified-purchase"><Check size={12} /> Verified purchase</span>}</div><small>{new Date(`${review.createdAt.replace(" ", "T")}Z`).toLocaleDateString()}</small></div><StarRow rating={review.rating} /><p>{review.content}</p>{review.photoUrl && <img className="customer-review-photo" src={imageUrl(review.photoUrl)} alt={`Photo shared by ${review.customerName}`} loading="lazy" onError={handleImageError} />}</article>)}</div>}

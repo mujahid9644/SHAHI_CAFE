@@ -3,6 +3,14 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    {
+      "source": "/api/:group/:endpoint/:rest*",
+      "destination": "/api/router?__shahi_path=:group/:endpoint/:rest*"
+    },
+    {
+      "source": "/api/:group/:endpoint",
+      "destination": "/api/router?__shahi_path=:group/:endpoint"
+    },
     { "source": "/robots.txt", "destination": "/api/robots" },
     { "source": "/sitemap.xml", "destination": "/api/sitemap" },
     { "source": "/menu", "destination": "/index.html" },

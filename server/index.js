@@ -60,6 +60,27 @@ if (process.env.NODE_ENV === "production" && !publicSiteOrigin) {
   throw new Error("Set SITE_URL to the production HTTPS origin before starting the production server.");
 }
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const defaultSiteSettings = {
+  address: "Location not set — update Website Settings.",
+  phone: "",
+  email: "",
+  latitude: "",
+  longitude: "",
+  mapEmbedUrl: "",
+  directionsUrl: "",
+  hours: Object.fromEntries(["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"].map((day) => [day, { open: "", close: "" }])),
+  social: { instagram: "", facebook: "", tiktok: "" },
+  story: {
+    intro: "Add your cafe introduction here. Share what guests can expect without making claims about your history.",
+    beginning: "Add the real story of how SHAHI CAFE began.",
+    philosophy: "Describe the values that guide your cafe, ingredients, and hospitality.",
+    coffee: "Tell guests about your coffee, beans, and brewing approach.",
+    food: "Describe your kitchen standards and how your menu is prepared.",
+    whyChoose: "Share what makes a visit to SHAHI CAFE meaningful to your guests.",
+  },
+  galleryImages: [],
+  reviewsRequirePurchase: false,
+};
 let db;
 if (isVercel) {
   db = createPostgresDatabase(process.env.DATABASE_URL);
@@ -563,27 +584,6 @@ if (!db.prepare("SELECT 1 FROM app_seed_flags WHERE flag=?").get(starterCouponSe
   db.prepare("INSERT OR IGNORE INTO app_seed_flags (flag) VALUES (?)").run(starterCouponSeedFlag);
 }
 db.prepare("INSERT OR IGNORE INTO finance_metadata (metadata_key,value) VALUES ('tracking_started_at',?)").run(new Date().toISOString());
-const defaultSiteSettings = {
-  address: "Location not set — update Website Settings.",
-  phone: "",
-  email: "",
-  latitude: "",
-  longitude: "",
-  mapEmbedUrl: "",
-  directionsUrl: "",
-  hours: Object.fromEntries(["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"].map((day) => [day, { open: "", close: "" }])),
-  social: { instagram: "", facebook: "", tiktok: "" },
-  story: {
-    intro: "Add your cafe introduction here. Share what guests can expect without making claims about your history.",
-    beginning: "Add the real story of how SHAHI CAFE began.",
-    philosophy: "Describe the values that guide your cafe, ingredients, and hospitality.",
-    coffee: "Tell guests about your coffee, beans, and brewing approach.",
-    food: "Describe your kitchen standards and how your menu is prepared.",
-    whyChoose: "Share what makes a visit to SHAHI CAFE meaningful to your guests.",
-  },
-  galleryImages: [],
-  reviewsRequirePurchase: false,
-};
 db.prepare("INSERT OR IGNORE INTO website_settings (id,settings) VALUES (1,?)").run(JSON.stringify(defaultSiteSettings));
 db.exec("CREATE INDEX IF NOT EXISTS idx_customer_reviews_status_item ON customer_reviews(status,menu_item_id,created_at)");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_reviews_order_item ON customer_reviews(order_id,menu_item_id) WHERE order_id!=''");
@@ -848,7 +848,7 @@ const securityPolicy = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
-  "connect-src 'self'",
+  "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
   "frame-src 'self' https://www.google.com https://maps.google.com",
   "frame-ancestors 'none'",
   "form-action 'self'",

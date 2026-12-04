@@ -34,6 +34,11 @@ const pages: Record<string, PageMetadata> = {
     description: "Private SHAHI CAFE administration.",
     image: "/uploads/hero/coffee-ritual.webp",
   },
+  "/owner-admin": {
+    title: "Owner Admin | SHAHI CAFE",
+    description: "Private owner controls for SHAHI CAFE.",
+    image: "/uploads/hero/coffee-ritual.webp",
+  },
 };
 
 const weekDays: Record<string, string> = {
@@ -164,7 +169,7 @@ function buildStructuredData(pathname: string, origin: string, items: MenuItem[]
 export function updateSeoMetadata(pathname: string, items: MenuItem[], settings: SiteSettings | null, configuredOrigin: string): void {
   const metadata = pages[pathname];
   const origin = publicOrigin(configuredOrigin);
-  const isPublicRoute = Boolean(metadata && pathname !== "/admin");
+  const isPublicRoute = Boolean(metadata && pathname !== "/admin" && pathname !== "/owner-admin");
   const indexable = Boolean(origin && isPublicRoute);
   const canonicalPath = pathname === "/menu" ? "/" : pathname;
 

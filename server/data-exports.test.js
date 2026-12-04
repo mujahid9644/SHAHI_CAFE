@@ -5,9 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import ExcelJS from "exceljs";
+import { issueManualBillOrder } from "./bill-records.js";
 import {
   countExportRows,
   createExportFile,
+  formatPdfMoney,
+  getDashboardAnalytics,
   executeDeletion,
   executeSelectiveDeletion,
   getDeletionCatalog,
@@ -18,6 +21,10 @@ import {
   previewDeletion,
   previewSelectiveDeletion,
 } from "./data-exports.js";
+
+test("export PDFs use a font-safe BDT currency label", () => {
+  assert.equal(formatPdfMoney(123456), "BDT 123,456");
+});
 
 const dateRange = { startDate: "2026-05-01", endDate: "2026-05-01" };
 const secret = "test-only-signing-secret";
@@ -30,18 +37,30 @@ function createDatabase() {
     CREATE TABLE cafe_tables (id INTEGER PRIMARY KEY, table_number TEXT, active INTEGER DEFAULT 1, created_at TEXT);
     CREATE TABLE orders (
       id TEXT PRIMARY KEY, table_id INTEGER REFERENCES cafe_tables(id), table_number TEXT,
-      customer_name TEXT, instructions TEXT, status TEXT, subtotal INTEGER, discount INTEGER,
+      order_type TEXT DEFAULT 'dine_in', customer_name TEXT, customer_phone TEXT, instructions TEXT, status TEXT, subtotal INTEGER, discount INTEGER,
       coupon_code TEXT, total INTEGER, created_at TEXT
     );
-    CREATE TABLE order_items (id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE);
+    CREATE TABLE order_items (
+      id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, item_id INTEGER,
+      item_name TEXT, quantity INTEGER, unit_price INTEGER, unit_cost INTEGER
+    );
     CREATE TABLE order_messages (id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, created_at TEXT);
-    CREATE TABLE order_status_history (id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, changed_at TEXT);
+    CREATE TABLE order_status_history (
+      id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      status TEXT, changed_by TEXT, changed_at TEXT
+    );
     CREATE TABLE order_access_tokens (order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE);
     CREATE TABLE order_message_reads (order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE);
     CREATE TABLE payment_transactions (
       id TEXT PRIMARY KEY,
       order_id TEXT NOT NULL REFERENCES orders(id),
+      transaction_type TEXT,
+      payment_method TEXT,
+      amount INTEGER,
       reference_transaction_id TEXT REFERENCES payment_transactions(id),
+      reference TEXT DEFAULT '',
+      idempotency_key TEXT,
+      recorded_by TEXT DEFAULT 'admin',
       created_at TEXT
     );
     CREATE TABLE menu_items (
@@ -55,10 +74,17 @@ function createDatabase() {
       menu_item_name TEXT, customer_name TEXT, rating INTEGER, content TEXT, photo_url TEXT,
       verified INTEGER DEFAULT 0, is_demo INTEGER DEFAULT 0, status TEXT DEFAULT 'approved', created_at TEXT
     );
-    CREATE TABLE expenses (id INTEGER PRIMARY KEY, created_at TEXT);
+    CREATE TABLE expenses (id INTEGER PRIMARY KEY, title TEXT, amount INTEGER, category TEXT, date TEXT, created_at TEXT);
+    CREATE TABLE bill_records (
+      id TEXT PRIMARY KEY, bill_number TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, order_id TEXT,
+      customer_name TEXT NOT NULL DEFAULT '', table_number TEXT NOT NULL DEFAULT '', total INTEGER NOT NULL,
+      payment_status TEXT NOT NULL, bill_data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
     CREATE TABLE coupons (code TEXT PRIMARY KEY, created_at TEXT);
     CREATE TABLE website_settings (id INTEGER PRIMARY KEY, settings TEXT NOT NULL);
+    CREATE TABLE finance_metadata (metadata_key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
+  db.prepare("INSERT INTO finance_metadata (metadata_key,value) VALUES ('tracking_started_at',?)").run("2026-04-01T00:00:00.000Z");
   return db;
 }
 
@@ -83,6 +109,9 @@ test("exports create CSV, XLSX, and PDF files from selected database rows", asyn
       VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
       "order-1", "01", "Test Customer", "", "Completed", 500, 0, "", 500, "2026-04-30 20:00:00",
     );
+    db.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price,unit_cost) VALUES (?,?,?,?,?,?)")
+      .run("order-1", 1, "Test Item", 2, 250, 120);
+    db.prepare("INSERT INTO menu_items (id,name,category,created_at) VALUES (1,'Test Item','Coffee',?)").run("2026-04-30 20:00:00");
     for (const format of ["csv", "xlsx", "pdf"]) {
       const request = normalizeExportRequest({
         format,
@@ -99,7 +128,11 @@ test("exports create CSV, XLSX, and PDF files from selected database rows", asyn
         assert.equal(contents.subarray(0, 2).toString("ascii"), "PK");
         const workbook = new ExcelJS.Workbook();
         await workbook.xlsx.load(contents);
+        assert.equal(workbook.getWorksheet("Dashboard")?.getCell("D1").value, "SHAHI CAFE · RESTAURANT REVENUE INSIGHTS");
         assert.equal(workbook.getWorksheet("Orders")?.getRow(2).getCell(2).value, "01");
+        const zip = await import("jszip").then(({ default: JSZip }) => JSZip.loadAsync(contents));
+        assert.ok(Object.keys(zip.files).some((name) => /^xl\/charts\/chart\d+\.xml$/.test(name)));
+        assert.match(await zip.file("xl/worksheets/sheet2.xml").async("string"), /autoFilter/);
       }
       if (format === "pdf") {
         assert.equal(contents.subarray(0, 4).toString("ascii"), "%PDF");
@@ -109,6 +142,61 @@ test("exports create CSV, XLSX, and PDF files from selected database rows", asyn
   } finally {
     db.close();
     await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("export dashboard aggregates real order, payment, and menu data for the Dhaka date range", async () => {
+  const db = createDatabase();
+  try {
+    db.prepare(`INSERT INTO orders (id,table_number,order_type,status,subtotal,discount,total,created_at)
+      VALUES ('order-1','03','dine_in','Completed',800,50,750,'2026-04-30 20:00:00')`).run();
+    db.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price,unit_cost) VALUES ('order-1',1,'Chicken Wrap',2,400,200)").run();
+    db.prepare("INSERT INTO menu_items (id,name,category,created_at) VALUES (1,'Chicken Wrap','Food','2026-04-30 20:00:00')").run();
+    db.prepare(`INSERT INTO payment_transactions (id,order_id,transaction_type,payment_method,amount,created_at)
+      VALUES ('payment-1','order-1','payment','cash',750,'2026-04-30 20:05:00')`).run();
+    const report = await getDashboardAnalytics(db, dateRange);
+    assert.equal(report.kpis.totalRevenue, 800);
+    assert.equal(report.kpis.totalOrders, 1);
+    assert.equal(report.kpis.itemQuantity, 2);
+    assert.deepEqual(report.charts.byDayName.find((entry) => entry.day === "Friday"), { day: "Friday", amount: 800 });
+    assert.deepEqual(report.charts.paymentMethods[0], { label: "cash", value: 750 });
+    assert.deepEqual(report.charts.categories[0], { label: "Food", value: 800 });
+  } finally {
+    db.close();
+  }
+});
+
+test("manual paid bills appear in Finance revenue, item, category, and payment summaries", async () => {
+  const db = createDatabase();
+  try {
+    db.prepare("INSERT INTO menu_items (id,name,category,price,unit_cost,created_at) VALUES (1,'Tea','Beverages',100,40,'2026-05-01 00:00:00')").run();
+    const snapshot = {
+      mode: "manual",
+      orderId: null,
+      order: {
+        id: "MANUAL-1234ABCD", orderType: "manual", tableNumber: "", customerName: "Walk-in",
+        customerPhone: "", status: "Completed", subtotal: 200, discount: 0, couponCode: "",
+        total: 200, items: [{ name: "Tea", quantity: 2, unitPrice: 100 }], paidBalance: 200,
+        paymentMethods: ["mobile_wallet"], createdAt: "2026-05-01T04:00:00.000Z",
+      },
+      settings: { cafeName: "SHAHI CAFE", paperSize: "80mm", taxPercent: 0, serviceChargePercent: 0 },
+      overrides: { customerName: "Walk-in", discount: 0, note: "" },
+      billNumber: "SC-1234ABCD",
+      includeQr: false,
+      total: 200,
+      paymentStatus: "paid",
+      createdAt: "2026-05-01T04:00:00.000Z",
+    };
+    await issueManualBillOrder(db, snapshot, "2026-05-01 10:00:00", owner);
+
+    const report = await getDashboardAnalytics(db, dateRange);
+    assert.equal(report.kpis.totalRevenue, 200);
+    assert.equal(report.kpis.totalOrders, 1);
+    assert.equal(report.kpis.itemQuantity, 2);
+    assert.deepEqual(report.charts.paymentMethods[0], { label: "mobile_wallet", value: 200 });
+    assert.deepEqual(report.charts.categories.find((entry) => entry.label === "Beverages"), { label: "Beverages", value: 200 });
+  } finally {
+    db.close();
   }
 });
 
@@ -344,6 +432,34 @@ test("owner all-time deletion clears selected business data, resets settings, an
       assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count, 0, `${table} should be empty`);
     }
     assert.deepEqual(JSON.parse(db.prepare("SELECT settings FROM website_settings WHERE id=1").get().settings), defaultSettings);
+  } finally {
+    db.close();
+  }
+});
+
+test("owner can permanently delete bill records without deleting their orders or payments", async () => {
+  const db = createDatabase();
+  try {
+    db.prepare("INSERT INTO orders (id,created_at) VALUES ('order-1','2026-04-30 20:00:00')").run();
+    db.prepare(`INSERT INTO payment_transactions
+      (id,order_id,transaction_type,payment_method,amount,created_at)
+      VALUES ('payment-1','order-1','payment','cash',500,'2026-04-30 20:05:00')`).run();
+    db.prepare(`INSERT INTO bill_records
+      (id,bill_number,mode,order_id,total,payment_status,bill_data,created_at,updated_at)
+      VALUES ('record-1','SC-1234ABCD','order','order-1',500,'paid','{}','2026-04-30 20:06:00','2026-04-30 20:06:00')`).run();
+
+    const catalog = getDeletionCatalog({ owner: true });
+    assert.ok(catalog.available.some((category) => category.id === "billRecords"));
+    const request = normalizeDeletionRequest({ categories: ["billRecords"], allTime: true, filters: {} }, { owner: true });
+    const preview = await previewDeletion(db, request, owner, secret);
+    assert.equal(preview.canDelete, true);
+    assert.equal(preview.categoryCounts.find((entry) => entry.id === "billRecords")?.count, 1);
+    const result = await executeDeletion(db, request, preview.confirmationToken, owner, secret, false);
+
+    assert.equal(result.totalDeleted, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM bill_records").get().count, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM orders").get().count, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM payment_transactions").get().count, 1);
   } finally {
     db.close();
   }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownRight, ArrowRight, BadgePercent, Banknote, Bell, Check, ChevronDown,
-  ChevronLeft, ChevronRight, CircleCheck, Clock3, Coffee, CreditCard, Database, Download, Flame, LayoutDashboard,
+  ChevronLeft, ChevronRight, CircleCheck, Clock3, Coffee, CreditCard, Database, Download, FileText, Flame, LayoutDashboard,
   LocateFixed, LogOut, MapPin, MessageCircle, Minus, Phone, Plus, Printer, Search, Send, Settings2, ShoppingBag, ShoppingCart,
   Sparkles, Star, Table2, Trash2, TrendingUp, UtensilsCrossed, X,
 } from "lucide-react";
@@ -15,6 +15,7 @@ import { ReviewsPage, StoryPage, VisitPage } from "./pages";
 import { ReviewManagement, WebsiteSettingsManagement } from "./admin-pages";
 import { updateSeoMetadata } from "./seo";
 import { DataExportCenter } from "./DataExportCenter";
+import { BillsManagement } from "./FinanceBillSystem";
 import { OwnerAdmin } from "./OwnerAdmin";
 
 const money = (amount: number) => `৳${Number(amount || 0).toLocaleString("en-BD")}`;
@@ -1586,6 +1587,7 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
       <nav className="admin-nav">
         <AdminNavButton icon={<LayoutDashboard size={17} />} label="Overview" active={section === "Overview"} onClick={() => switchSection("Overview")} />
         <AdminNavButton icon={<ShoppingCart size={17} />} label="Orders" badge={dashboard?.pending || 0} active={section === "Orders"} onClick={() => switchSection("Orders")} />
+        <AdminNavButton icon={<FileText size={17} />} label="Bills" active={section === "Bills"} onClick={() => switchSection("Bills")} />
         <AdminNavButton icon={<UtensilsCrossed size={17} />} label="Menu" active={section === "Menu"} onClick={() => switchSection("Menu")} />
         <AdminNavButton icon={<Table2 size={17} />} label="Tables & QR" active={section === "Tables"} onClick={() => switchSection("Tables")} />
         <AdminNavButton icon={<BadgePercent size={17} />} label="Offers" active={section === "Offers"} onClick={() => switchSection("Offers")} />
@@ -1612,6 +1614,7 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
         {section === "Tables" && <TablesManagement tables={tables} onRefresh={loadAdminData} notify={notify} />}
         {section === "Offers" && <CouponManagement coupons={coupons} onNew={() => setCouponModal("new")} onEdit={setCouponModal} onRefresh={loadAdminData} notify={notify} />}
         {section === "Finance" && <FinanceManagement expenses={expenses} onNewExpense={() => setExpenseModal(true)} onRefresh={loadAdminData} notify={notify} />}
+        {section === "Bills" && <BillsManagement notify={notify} />}
         {section === "Data Exports" && <DataExportCenter />}
         {section === "Reviews" && <ReviewManagement notify={notify} />}
         {section === "Website Settings" && <WebsiteSettingsManagement notify={notify} />}
@@ -2079,21 +2082,26 @@ function FinanceManagement({ expenses, onNewExpense, onRefresh, notify }: { expe
   const [report, setReport] = useState<FinanceReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [chartMetric, setChartMetric] = useState<"grossSales" | "netRevenue" | "expenses" | "cogs">("grossSales");
+  const [chartMetric, setChartMetric] = useState<"grossSales" | "netRevenue" | "expenses" | "cogs" | "revenueExpenses" | "profits" | "margin">("grossSales");
   const range = useMemo(() => financeDateRange(preset, customStart, customEnd), [preset, customStart, customEnd]);
   const validRange = Boolean(range.startDate && range.endDate && range.startDate <= range.endDate);
   const loadFinance = useCallback(async (startDate: string, endDate: string, isActive: () => boolean = () => true) => {
     setLoading(true);
     setError("");
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 20000);
     try {
-      const data = await api<FinanceReport>(`/api/admin/finance?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`);
+      const data = await api<FinanceReport>(`/api/admin/finance?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, { signal: controller.signal });
       if (isActive()) setReport(data);
     } catch (requestError) {
       if (isActive()) {
-        setError(requestError instanceof Error ? requestError.message : "Unable to load finance analytics.");
+        setError(requestError instanceof DOMException && requestError.name === "AbortError"
+          ? "Finance analytics took too long to respond. Retry the report."
+          : requestError instanceof Error ? requestError.message : "Unable to load finance analytics.");
         setReport(null);
       }
     } finally {
+      window.clearTimeout(timeout);
       if (isActive()) setLoading(false);
     }
   }, []);
@@ -2122,7 +2130,7 @@ function FinanceManagement({ expenses, onNewExpense, onRefresh, notify }: { expe
   const previous = report?.previous;
   const periodLabel = validRange ? `${formatFinanceDate(range.startDate)} – ${formatFinanceDate(range.endDate)}` : "Choose a valid date range";
   return <div className="admin-page finance-page">
-    <div className="admin-page-heading"><div><span className="eyebrow">THE NUMBERS, WITHOUT THE NOISE</span><h1>Money <em>matters.</em></h1><p>Completed sales, recorded expenses, and clear indicators where source data is incomplete.</p></div><button className="admin-action-button" onClick={() => { void refresh(); }} disabled={loading}><TrendingUp size={15} /> Refresh analytics</button></div>
+    <div className="admin-page-heading"><div><span className="eyebrow">THE NUMBERS, WITHOUT THE NOISE</span><h1>Money <em>matters.</em></h1><p>Completed sales, recorded expenses, and clear indicators where source data is incomplete.</p></div><button className="admin-action-button" onClick={() => { void refresh(); }} disabled={loading}><TrendingUp size={15} /> {loading ? "Refreshing…" : "Refresh analytics"}</button></div>
     <section className="finance-filter-panel" aria-label="Finance date range">
       <label>Date range<select value={preset} onChange={(event) => setPreset(event.target.value as FinanceDatePreset)}>
         <option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="thisMonth">This month</option><option value="lastMonth">Last month</option><option value="thisYear">This year</option><option value="custom">Custom range</option>
@@ -2130,7 +2138,7 @@ function FinanceManagement({ expenses, onNewExpense, onRefresh, notify }: { expe
       {preset === "custom" && <div className="finance-custom-dates"><label>From<input type="date" value={customStart} max={customEnd} onChange={(event) => setCustomStart(event.target.value)} /></label><label>To<input type="date" value={customEnd} min={customStart} onChange={(event) => setCustomEnd(event.target.value)} /></label></div>}
       <div className="finance-range-caption"><strong>{periodLabel}</strong>{report && <small>Compared with {formatFinanceDate(report.previousStartDate)} – {formatFinanceDate(report.previousEndDate)}</small>}</div>
     </section>
-    {error && <div className="finance-error" role="alert">{error}</div>}
+    {error && <div className="finance-error finance-error-retry" role="alert"><span>{error}</span><button type="button" className="panel-link" onClick={() => { void refresh(); }} disabled={loading}>Retry</button></div>}
     <div className="finance-kpi-grid">
       <FinanceMetricCard title="Total Revenue" value={current?.grossSales ?? null} previous={previous?.grossSales ?? null} format="money" note="Gross sales from completed orders" tooltip="Sum of completed order subtotals before discounts and refunds. This is sales value, not verified cash received." loading={loading} />
       <FinanceMetricCard title="Net Revenue" value={current?.netRevenue ?? null} previous={previous?.netRevenue ?? null} format="money" note="After recorded discounts and refunds" tooltip="Gross sales minus order discounts and recorded refunds. Unavailable for periods before refund tracking began." loading={loading} />
@@ -2145,76 +2153,34 @@ function FinanceManagement({ expenses, onNewExpense, onRefresh, notify }: { expe
     <section className="admin-panel finance-chart-panel finance-analytics-panel">
       <div className="panel-heading"><div><span className="panel-kicker">PERFORMANCE OVER TIME</span><h2>Revenue and expenses</h2></div><span className="period-chip">{report ? `${report.trend.length} DAYS` : "SELECTED RANGE"}</span></div>
       <div className="report-period-tabs finance-chart-tabs">{([
-        ["grossSales", "Total revenue"], ["netRevenue", "Net revenue"], ["expenses", "Expenses"], ["cogs", "COGS"],
+        ["grossSales", "Total revenue"], ["revenueExpenses", "Revenue vs expenses"], ["cogs", "COGS"], ["profits", "Profit"], ["margin", "Profit margin"],
       ] as const).map(([metric, label]) => <button key={metric} className={chartMetric === metric ? "report-period-active" : ""} onClick={() => setChartMetric(metric)}>{label}</button>)}</div>
       {loading ? <div className="finance-chart-skeleton" aria-label="Loading chart" /> : <FinanceTrendChart points={report?.trend || []} metric={chartMetric} />}
       <p className="finance-report-note">Sales include only Completed orders. Dates use the order creation date in Bangladesh time; older completion timestamps cannot be reconstructed. Net revenue, COGS, and profit remain unavailable where refund or cost records are incomplete.</p>
     </section>
     <div className="finance-split finance-analytics-split">
       <section className="admin-panel expense-category-panel"><div className="panel-heading"><div><span className="panel-kicker">WHERE IT GOES</span><h2>Expense mix</h2></div><Banknote size={18} className="muted-icon" /></div>{expenseCategories.length ? <div className="expense-categories">{expenseCategories.map(([category, amount]) => <div className="expense-category-row" key={category}><span>{category}</span><i><b style={{ width: `${Math.max(4, amount / (categoryTotal || 1) * 100)}%` }} /></i><strong>{money(amount)}</strong></div>)}</div> : <EmptyState title="No expenses in this range" text="Record expenses to see their category breakdown." />}</section>
-      <section className="admin-panel expense-category-panel"><div className="panel-heading"><div><span className="panel-kicker">PAYMENT METHODS</span><h2>Recorded payments</h2></div><CreditCard size={18} className="muted-icon" /></div>{report?.paymentMethods === null || !report ? <p className="finance-unavailable">Payment data unavailable for this historical range.</p> : report.paymentMethods.length ? <div className="expense-categories">{report.paymentMethods.map((payment) => <div className="expense-category-row" key={payment.method}><span>{payment.method.replaceAll("_", " ")}</span><i><b style={{ width: `${Math.max(4, payment.amount / (report.paymentMethods?.[0]?.amount || 1) * 100)}%` }} /></i><strong>{money(payment.amount)}</strong></div>)}</div> : <EmptyState title="No payments recorded" text="Record counter payments against completed orders." />}</section>
+      <section className="admin-panel expense-category-panel"><div className="panel-heading"><div><span className="panel-kicker">PAYMENT METHODS</span><h2>Recorded payments</h2></div><CreditCard size={18} className="muted-icon" /></div>{report?.paymentMethods === null || !report ? <p className="finance-unavailable">Payment data unavailable for this historical range.</p> : report.paymentMethods.length ? <FinanceDonutChart entries={report.paymentMethods.map((payment) => ({ label: payment.method.replaceAll("_", " "), value: payment.amount }))} /> : <EmptyState title="No payments recorded" text="Set an order bill to Paid when you print or download it." />}</section>
     </div>
-    <FinanceTransactionsPanel notify={notify} onChanged={refresh} />
+    <div className="finance-split finance-analytics-split">
+      <section className="admin-panel expense-category-panel"><div className="panel-heading"><div><span className="panel-kicker">MENU PERFORMANCE</span><h2>Category revenue</h2></div><UtensilsCrossed size={18} className="muted-icon" /></div><FinanceBarChart entries={(report?.categoryRevenue || []).map((entry) => ({ label: entry.category, value: entry.amount }))} emptyText="No item sales in this range." /></section>
+      <section className="admin-panel expense-category-panel"><div className="panel-heading"><div><span className="panel-kicker">BEST SELLERS</span><h2>Top items</h2></div><ShoppingBag size={18} className="muted-icon" /></div><FinanceBarChart entries={(report?.topItems || []).map((entry) => ({ label: entry.name, value: entry.quantity, detail: `${entry.quantity} sold · ${money(entry.amount)}` }))} format="count" emptyText="No item sales in this range." /></section>
+    </div>
+    <section className="admin-panel finance-order-breakdown"><div className="panel-heading"><div><span className="panel-kicker">ORDER MIX</span><h2>Order status & type</h2></div><ShoppingCart size={18} className="muted-icon" /></div><div className="finance-order-mix">
+      <div><h3>Status</h3><FinanceBarChart entries={(report?.statusBreakdown || []).map((entry) => ({ label: entry.status, value: entry.count }))} format="count" emptyText="No orders in this range." /></div>
+      <div><h3>Order type</h3><FinanceBarChart entries={(report?.orderTypes || []).map((entry) => ({ label: entry.orderType === "dine_in" ? "Dine-in" : "Online", value: entry.count }))} format="count" emptyText="No order types in this range." /></div>
+      <div><h3>Peak hours · Dhaka time</h3><FinanceBarChart entries={(report?.peakHours || []).map((entry) => ({ label: `${String(entry.hour).padStart(2, "0")}:00`, value: entry.count }))} format="count" emptyText="No hourly data in this range." /></div>
+    </div></section>
     <section className="admin-panel expenses-panel"><div className="panel-heading"><div><span className="panel-kicker">EVERY LITTLE LINE ITEM</span><h2>Expense journal <small>{filteredExpenses.length} entries</small></h2></div><button className="panel-link" onClick={onNewExpense}><Plus size={14} /> Add expense</button></div>{filteredExpenses.length ? <div className="table-scroll"><table className="expenses-table"><thead><tr><th>EXPENSE</th><th>CATEGORY</th><th>DATE</th><th>DETAILS</th><th>RECORDED BY</th><th>AMOUNT</th></tr></thead><tbody>{filteredExpenses.map((expense) => <tr key={expense.id}><td><strong>{expense.title}</strong></td><td><span className="expense-category-tag">{expense.category}</span></td><td>{expense.date}</td><td>{expense.description || "—"}</td><td>{expense.recordedBy || "Not recorded"}</td><td><strong>{money(expense.amount)}</strong></td></tr>)}</tbody></table></div> : <EmptyState title="No expenses recorded" text="Record expenses to see your business outgoings." />}</section>
+    <FinancePaymentHistoryPanel notify={notify} onChanged={refresh} />
   </div>;
 }
 
-function FinanceMetricCard({ title, value, previous, format, note, tooltip, inverse = false, loading }: { title: string; value: number | null; previous: number | null; format: "money" | "count" | "percent"; note: string; tooltip: string; inverse?: boolean; loading: boolean }) {
-  const change = value === null || previous === null || previous === 0 ? null : ((value - previous) / Math.abs(previous)) * 100;
-  const positive = change === null || change === 0 ? null : (change > 0) !== inverse;
-  const display = (amount: number | null) => amount === null ? "Unavailable" : format === "money" ? money(amount) : format === "count" ? amount.toLocaleString("en-BD") : `${amount.toFixed(1)}%`;
-  return <article className={`finance-stat ${loading ? "finance-stat-loading" : ""}`} title={tooltip}>
-    <div><span>{title}</span><i>{format === "money" ? <Banknote /> : <TrendingUp />}</i></div>
-    <strong>{loading ? "—" : display(value)}</strong>
-    <small>{loading ? "Loading" : note}</small>
-    {!loading && <span className={`finance-metric-change ${positive === null ? "finance-change-neutral" : positive ? "finance-change-positive" : "finance-change-negative"}`}>
-      {change === null ? "No comparable prior value" : `${change > 0 ? "↑" : change < 0 ? "↓" : "→"} ${Math.abs(change).toFixed(1)}% vs previous period`}
-    </span>}
-  </article>;
-}
-
-function FinanceTrendChart({ points, metric }: { points: FinanceTrendPoint[]; metric: "grossSales" | "netRevenue" | "expenses" | "cogs" }) {
-  const metricLabel = { grossSales: "Total revenue", netRevenue: "Net revenue", expenses: "Expenses", cogs: "COGS" }[metric];
-  const values = points.map((point) => point[metric]);
-  const availableValues = values.filter((value): value is number => value !== null);
-  if (!points.length || !availableValues.length) return <div className="finance-chart-empty">{metric === "netRevenue" ? "Net revenue trend is unavailable because refund coverage is incomplete." : metric === "cogs" ? "COGS trend is unavailable because some sold items have no cost snapshot." : "No data is available for this range."}</div>;
-  const min = Math.min(0, ...availableValues);
-  const max = Math.max(0, ...availableValues);
-  const span = max - min || 1;
-  const x = (index: number) => 28 + (index / Math.max(points.length - 1, 1)) * 704;
-  const y = (value: number) => 142 - ((value - min) / span) * 112;
-  const segments: string[] = [];
-  let segment: string[] = [];
-  values.forEach((value, index) => {
-    if (value === null) {
-      if (segment.length > 1) segments.push(segment.join(" "));
-      segment = [];
-    } else {
-      segment.push(`${x(index)},${y(value)}`);
-    }
-  });
-  if (segment.length > 1) segments.push(segment.join(" "));
-  const labelIndexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
-  return <div className="finance-trend-chart">
-    <svg viewBox="0 0 760 170" preserveAspectRatio="none" role="img" aria-label={`${metricLabel} trend for the selected date range`}>
-      {[30, 66, 102, 142].map((line) => <line key={line} x1="25" x2="735" y1={line} y2={line} stroke="#ffffff10" strokeDasharray="3 5" />)}
-      {segments.map((segmentPoints, index) => <polyline key={index} points={segmentPoints} fill="none" stroke="#d7ad72" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />)}
-      {points.map((point, index) => {
-        const value = values[index];
-        return value === null ? null : <circle key={point.day} cx={x(index)} cy={y(value)} r="3" fill="#d7ad72" stroke="#191919" strokeWidth="2"><title>{`${formatFinanceDate(point.day)} · ${metricLabel}: ${money(value)}`}</title></circle>;
-      })}
-    </svg>
-    <div className="finance-chart-labels">{labelIndexes.map((index) => <span key={points[index].day}>{formatFinanceDate(points[index].day)}</span>)}</div>
-  </div>;
-}
-
-function FinanceTransactionsPanel({ notify, onChanged }: { notify: (message: string, tone?: "success" | "error") => void; onChanged: () => Promise<void> }) {
+function FinancePaymentHistoryPanel({ notify, onChanged }: { notify: (message: string, tone?: "success" | "error") => void; onChanged: () => Promise<void> }) {
   const [search, setSearch] = useState("");
   const [orders, setOrders] = useState<FinanceOrder[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState("");
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
-  const [transactionType, setTransactionType] = useState<"payment" | "refund">("payment");
-  const [paymentMethod, setPaymentMethod] = useState("cash");
   const [refundPaymentId, setRefundPaymentId] = useState("");
   const [amount, setAmount] = useState("");
   const [reference, setReference] = useState("");
@@ -2246,8 +2212,12 @@ function FinanceTransactionsPanel({ notify, onChanged }: { notify: (message: str
       return;
     }
     setTransactions([]);
-    try { setTransactions(await api<PaymentTransaction[]>(`/api/admin/finance/transactions?orderId=${encodeURIComponent(orderId)}`)); }
-    catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to load payment history."); }
+    try {
+      setTransactions(await api<PaymentTransaction[]>(`/api/admin/finance/transactions?orderId=${encodeURIComponent(orderId)}`));
+      setError("");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to load payment history.");
+    }
   }, []);
   useEffect(() => {
     let active = true;
@@ -2256,23 +2226,19 @@ function FinanceTransactionsPanel({ notify, onChanged }: { notify: (message: str
   }, [loadOrders, search]);
   useEffect(() => { void loadTransactions(selectedOrderId); }, [loadTransactions, selectedOrderId]);
   useEffect(() => {
-    if (transactionType !== "refund") return;
-    const availableIds = transactions.filter((transaction) => transaction.transactionType === "payment"
-      && !transactions.some((entry) => entry.transactionType === "void" && entry.referenceTransactionId === transaction.id)
-      && transactions.filter((entry) => entry.transactionType === "refund" && entry.referenceTransactionId === transaction.id).reduce((sum, entry) => sum + entry.amount, 0) < transaction.amount)
-      .map((transaction) => transaction.id);
+    const availableIds = refundablePayments.map((transaction) => transaction.id);
     setRefundPaymentId((current) => availableIds.includes(current) ? current : availableIds[0] || "");
-  }, [transactionType, transactions]);
-  const record = async (event: React.FormEvent) => {
+  }, [transactions]);
+  const recordRefund = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedOrder || transactionType === "refund" && !refundPayment) return;
+    if (!selectedOrder || !refundPayment) return;
     const transaction = {
       orderId: selectedOrder.id,
-      transactionType,
-      paymentMethod: transactionType === "refund" ? refundPayment?.paymentMethod || "" : paymentMethod,
+      transactionType: "refund" as const,
+      paymentMethod: refundPayment.paymentMethod,
       amount: Number(amount),
       reference,
-      referenceTransactionId: transactionType === "refund" ? refundPayment?.id : null,
+      referenceTransactionId: refundPayment.id,
     };
     const fingerprint = JSON.stringify(transaction);
     const idempotencyKey = idempotencyKeys.current.get(fingerprint) || crypto.randomUUID();
@@ -2287,9 +2253,9 @@ function FinanceTransactionsPanel({ notify, onChanged }: { notify: (message: str
       await loadOrders(search);
       await loadTransactions(selectedOrder.id);
       await onChanged();
-      notify(`${transactionType === "payment" ? "Payment" : "Refund"} recorded.`);
+      notify("Refund recorded.");
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Could not record this transaction.");
+      setError(requestError instanceof Error ? requestError.message : "Could not record this refund.");
     } finally {
       setSaving(false);
     }
@@ -2321,27 +2287,111 @@ function FinanceTransactionsPanel({ notify, onChanged }: { notify: (message: str
       setSaving(false);
     }
   };
-  const canRecordPayment = selectedOrder && selectedOrder.status !== "Cancelled" && selectedOrder.paidBalance < selectedOrder.total;
   return <section className="admin-panel finance-transactions-panel">
-    <div className="panel-heading"><div><span className="panel-kicker">COUNTER SETTLEMENTS</span><h2>Record payment or refund</h2></div><CreditCard size={18} className="muted-icon" /></div>
-    <p className="finance-capture-note">Record actual counter transactions here. Duplicate requests are protected by a unique idempotency key; historical payments are not backfilled.</p>
+    <div className="panel-heading"><div><span className="panel-kicker">PAYMENT LEDGER</span><h2>Payment history & refunds</h2></div><CreditCard size={18} className="muted-icon" /></div>
+    <p className="finance-capture-note">New order payments are recorded from Bills. Review payment history, issue refunds, or void an erroneous payment here.</p>
     <div className="finance-transaction-layout">
       <div className="finance-order-picker">
         <label>Find an order<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Order number or table number" /></label>
         <label>Select order<select value={selectedOrderId} onChange={(event) => setSelectedOrderId(event.target.value)}><option value="">Choose an order</option>{orders.map((order) => <option key={order.id} value={order.id}>{displayOrderNumber(order.id)} · {order.orderType === "online" ? "Online delivery" : `Table ${order.tableNumber}`} · {order.status}</option>)}</select></label>
         {selectedOrder && <div className="finance-order-balance"><span>Order total <strong>{money(selectedOrder.total)}</strong></span><span>Recorded balance <strong>{money(selectedOrder.paidBalance)}</strong></span><small>{selectedOrder.status} · placed {formatOrderTimestamp(selectedOrder.createdAt)}</small></div>}
       </div>
-      <form className="finance-transaction-form" onSubmit={(event) => { void record(event); }}>
-        <label>Transaction<select value={transactionType} onChange={(event) => setTransactionType(event.target.value as "payment" | "refund")}><option value="payment">Payment</option><option value="refund">Refund</option></select></label>
-        {transactionType === "refund" ? <label>Refund against<select value={refundPayment?.id || ""} onChange={(event) => setRefundPaymentId(event.target.value)}>{refundablePayments.map((payment) => <option value={payment.id} key={payment.id}>{payment.paymentMethod.replaceAll("_", " ")} · {money(payment.refundableAmount)} remaining</option>)}</select></label> : <label>Payment method<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}><option value="cash">Cash</option><option value="card">Card</option><option value="mobile_wallet">Mobile wallet</option><option value="bank_transfer">Bank transfer</option><option value="other">Other</option></select></label>}
-        <label>Amount (BDT)<input type="number" min="1" step="1" required value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
-        <label>Reference <small>OPTIONAL</small><input maxLength={120} value={reference} onChange={(event) => setReference(event.target.value)} placeholder="Receipt or terminal reference" /></label>
-        <button className="admin-action-button" disabled={saving || !selectedOrder || transactionType === "payment" && !canRecordPayment || transactionType === "refund" && (!selectedOrder || !refundPayment || selectedOrder.paidBalance <= 0)}>{saving ? "Saving..." : `Record ${transactionType}`}</button>
+      <form className="finance-transaction-form" onSubmit={(event) => { void recordRefund(event); }}>
+        <label>Refund against<select value={refundPayment?.id || ""} onChange={(event) => setRefundPaymentId(event.target.value)} disabled={!refundablePayments.length}>{refundablePayments.map((payment) => <option value={payment.id} key={payment.id}>{payment.paymentMethod.replaceAll("_", " ")} · {money(payment.refundableAmount)} remaining</option>)}{!refundablePayments.length && <option value="">No refundable payments</option>}</select></label>
+        <label>Amount (BDT)<input type="number" min="1" max={refundPayment?.refundableAmount || undefined} step="1" required value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+        <label>Reference <small>OPTIONAL</small><input maxLength={120} value={reference} onChange={(event) => setReference(event.target.value)} placeholder="Refund or receipt reference" /></label>
+        <button className="admin-action-button" disabled={saving || !selectedOrder || !refundPayment}>{saving ? "Saving…" : "Record refund"}</button>
       </form>
     </div>
     {error && <div className="finance-error" role="alert">{error}</div>}
-    {selectedOrder && <div className="table-scroll finance-transaction-history"><table className="expenses-table"><thead><tr><th>TYPE</th><th>METHOD</th><th>AMOUNT</th><th>REFERENCE</th><th>RECORDED BY</th><th>DATE</th><th /></tr></thead><tbody>{transactions.map((transaction) => <tr key={transaction.id}><td>{transaction.transactionType}</td><td>{transaction.paymentMethod.replaceAll("_", " ") || "—"}</td><td>{money(transaction.amount)}</td><td>{transaction.reference || (transaction.referenceTransactionId ? `For ${transaction.referenceTransactionId}` : "—")}</td><td>{transaction.recordedBy}</td><td>{formatOrderTimestamp(transaction.createdAt)}</td><td>{transaction.transactionType === "payment" && !voidedTransactionIds.has(transaction.id) && !transactions.some((entry) => entry.transactionType === "refund" && entry.referenceTransactionId === transaction.id) && <button className="delete-expense" type="button" disabled={saving} onClick={() => { void voidPayment(transaction); }} aria-label={`Void ${money(transaction.amount)} payment`} title="Void payment"><X size={15} /></button>}</td></tr>)}</tbody></table>{!transactions.length && <EmptyState title="No payment activity" text="Record a payment or refund for this order." />}</div>}
+    {selectedOrder && <div className="table-scroll finance-transaction-history"><table className="expenses-table"><thead><tr><th>TYPE</th><th>METHOD</th><th>AMOUNT</th><th>REFERENCE</th><th>RECORDED BY</th><th>DATE</th><th /></tr></thead><tbody>{transactions.map((transaction) => <tr key={transaction.id}><td>{transaction.transactionType}</td><td>{transaction.paymentMethod.replaceAll("_", " ") || "—"}</td><td>{money(transaction.amount)}</td><td>{transaction.reference || (transaction.referenceTransactionId ? `For ${transaction.referenceTransactionId}` : "—")}</td><td>{transaction.recordedBy}</td><td>{formatOrderTimestamp(transaction.createdAt)}</td><td>{transaction.transactionType === "payment" && !voidedTransactionIds.has(transaction.id) && !transactions.some((entry) => entry.transactionType === "refund" && entry.referenceTransactionId === transaction.id) && <button className="delete-expense" type="button" disabled={saving} onClick={() => { void voidPayment(transaction); }} aria-label={`Void ${money(transaction.amount)} payment`} title="Void payment"><X size={15} /></button>}</td></tr>)}</tbody></table>{!transactions.length && <EmptyState title="No payment activity" text="Payments recorded from Bills will appear here." />}</div>}
   </section>;
+}
+
+function FinanceMetricCard({ title, value, previous, format, note, tooltip, inverse = false, loading }: { title: string; value: number | null; previous: number | null; format: "money" | "count" | "percent"; note: string; tooltip: string; inverse?: boolean; loading: boolean }) {
+  const change = value === null || previous === null || previous === 0 ? null : ((value - previous) / Math.abs(previous)) * 100;
+  const positive = change === null || change === 0 ? null : (change > 0) !== inverse;
+  const display = (amount: number | null) => amount === null ? "Unavailable" : format === "money" ? money(amount) : format === "count" ? amount.toLocaleString("en-BD") : `${amount.toFixed(1)}%`;
+  return <article className={`finance-stat ${loading ? "finance-stat-loading" : ""}`} title={tooltip}>
+    <div><span>{title}</span><i>{format === "money" ? <Banknote /> : <TrendingUp />}</i></div>
+    <strong>{loading ? "—" : display(value)}</strong>
+    <small>{loading ? "Loading" : note}</small>
+    {!loading && <span className={`finance-metric-change ${positive === null ? "finance-change-neutral" : positive ? "finance-change-positive" : "finance-change-negative"}`}>
+      {change === null ? "No comparable prior value" : `${change > 0 ? "↑" : change < 0 ? "↓" : "→"} ${Math.abs(change).toFixed(1)}% vs previous period`}
+    </span>}
+  </article>;
+}
+
+type FinanceChartMetric = "grossSales" | "netRevenue" | "expenses" | "cogs" | "revenueExpenses" | "profits" | "margin";
+
+function FinanceTrendChart({ points, metric }: { points: FinanceTrendPoint[]; metric: FinanceChartMetric }) {
+  const series = metric === "revenueExpenses"
+    ? [{ label: "Revenue", color: "#d7ad72", values: points.map((point) => point.grossSales) }, { label: "Expenses", color: "#8eaa91", values: points.map((point) => point.expenses) }]
+    : metric === "profits"
+      ? [{ label: "COGS", color: "#9b8b79", values: points.map((point) => point.cogs) }, { label: "Gross profit", color: "#d7ad72", values: points.map((point) => point.grossProfit) }, { label: "Net profit", color: "#8eaa91", values: points.map((point) => point.netProfit) }]
+      : metric === "margin"
+        ? [{ label: "Profit margin", color: "#d7ad72", values: points.map((point) => point.profitMargin) }]
+        : [{ label: { grossSales: "Revenue", netRevenue: "Net revenue", expenses: "Expenses", cogs: "COGS" }[metric], color: "#d7ad72", values: points.map((point) => point[metric]) }];
+  const allValues = series.flatMap((entry) => entry.values.filter((value): value is number => value !== null));
+  if (!points.length || !allValues.length) {
+    const text = metric === "netRevenue" || metric === "profits" || metric === "margin"
+      ? "Profit trends are unavailable while refund or item-cost coverage is incomplete."
+      : metric === "cogs" ? "COGS trend is unavailable because some sold items have no cost snapshot." : "No data is available for this range.";
+    return <div className="finance-chart-empty">{text}</div>;
+  }
+  const min = Math.min(0, ...allValues);
+  const max = Math.max(metric === "margin" ? 100 : 0, ...allValues);
+  const span = max - min || 1;
+  const x = (index: number) => 28 + (index / Math.max(points.length - 1, 1)) * 704;
+  const y = (value: number) => 142 - ((value - min) / span) * 112;
+  const labelIndexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
+  return <div className="finance-trend-chart">
+    <svg viewBox="0 0 760 170" preserveAspectRatio="none" role="img" aria-label={`${series.map((entry) => entry.label).join(" and ")} trend for the selected date range`}>
+      {[30, 66, 102, 142].map((line) => <line key={line} x1="25" x2="735" y1={line} y2={line} stroke="#ffffff10" strokeDasharray="3 5" />)}
+      {series.map((entry) => {
+        const segments: string[] = [];
+        let segment: string[] = [];
+        entry.values.forEach((value, index) => {
+          if (value === null) {
+            if (segment.length > 1) segments.push(segment.join(" "));
+            segment = [];
+          } else segment.push(`${x(index)},${y(value)}`);
+        });
+        if (segment.length > 1) segments.push(segment.join(" "));
+        return <g key={entry.label}>
+          {segments.map((segmentPoints, index) => <polyline key={index} points={segmentPoints} fill="none" stroke={entry.color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />)}
+          {entry.values.map((value, index) => value === null ? null : <circle key={points[index].day} cx={x(index)} cy={y(value)} r="3" fill={entry.color} stroke="#191919" strokeWidth="2"><title>{`${formatFinanceDate(points[index].day)} · ${entry.label}: ${metric === "margin" ? `${value.toFixed(1)}%` : money(value)}`}</title></circle>)}
+        </g>;
+      })}
+    </svg>
+    <div className="finance-chart-legend">{series.map((entry) => <span key={entry.label}><i style={{ backgroundColor: entry.color }} />{entry.label}</span>)}</div>
+    <div className="finance-chart-labels">{labelIndexes.map((index) => <span key={points[index].day}>{formatFinanceDate(points[index].day)}</span>)}</div>
+  </div>;
+}
+
+function FinanceBarChart({ entries, format = "money", emptyText }: { entries: { label: string; value: number; detail?: string }[]; format?: "money" | "count"; emptyText: string }) {
+  const max = Math.max(0, ...entries.map((entry) => entry.value));
+  if (!entries.length) return <div className="finance-chart-empty finance-bar-empty">{emptyText}</div>;
+  return <div className="finance-insight-bars">{entries.map((entry) => <div className="finance-insight-row" key={entry.label}>
+    <div className="finance-insight-label"><span>{entry.label}</span><strong>{entry.detail || (format === "money" ? money(entry.value) : entry.value.toLocaleString("en-BD"))}</strong></div>
+    <i><b style={{ width: `${max ? Math.max(2, entry.value / max * 100) : 0}%` }} /></i>
+  </div>)}</div>;
+}
+
+function FinanceDonutChart({ entries }: { entries: { label: string; value: number }[] }) {
+  const colors = ["#d7ad72", "#8eaa91", "#a58cb9", "#d18c77", "#6f9ca8"];
+  const total = entries.reduce((sum, entry) => sum + Math.max(0, entry.value), 0);
+  if (!total) return <div className="finance-chart-empty finance-bar-empty">No positive payment totals in this range.</div>;
+  let cursor = 0;
+  const gradient = entries.map((entry, index) => {
+    const start = cursor;
+    cursor += Math.max(0, entry.value) / total * 100;
+    return `${colors[index % colors.length]} ${start}% ${cursor}%`;
+  }).join(", ");
+  return <div className="finance-payment-donut">
+    <div className="finance-donut" role="img" aria-label={`Recorded payment method split totaling ${money(total)}`} style={{ background: `conic-gradient(${gradient})` }}><span>{money(total)}</span></div>
+    <div className="finance-donut-legend">{entries.map((entry, index) => <div key={entry.label}><i style={{ backgroundColor: colors[index % colors.length] }} /><span>{entry.label}</span><strong>{money(entry.value)}</strong></div>)}</div>
+  </div>;
 }
 
 function ExpenseModal({ onClose, onSaved, notify }: { onClose: () => void; onSaved: () => Promise<void>; notify: (message: string, tone?: "success" | "error") => void }) {

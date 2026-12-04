@@ -1,0 +1,218 @@
+.finance-error-retry { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.finance-chart-legend { display: flex; flex-wrap: wrap; gap: 13px; margin: 4px 0 7px; color: #a79b8c; font-size: 8px; }
+.finance-chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.finance-chart-legend i,.finance-donut-legend i { width: 7px; height: 7px; display: inline-block; flex: 0 0 7px; border-radius: 50%; }
+.finance-insight-bars { display: grid; gap: 10px; margin-top: 12px; }
+.finance-insight-row { display: grid; gap: 5px; color: #b6aa99; font-size: 8px; }
+.finance-insight-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.finance-insight-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finance-insight-label strong { flex: 0 0 auto; color: #d7c7b1; font-size: 8px; }
+.finance-insight-row > i { height: 6px; overflow: hidden; border-radius: 5px; background: #ffffff0b; }
+.finance-insight-row > i b { height: 100%; display: block; border-radius: inherit; background: linear-gradient(90deg,#8b6a45,#d7ad72); }
+.finance-bar-empty { min-height: 120px; }
+.finance-payment-donut { min-height: 160px; display: grid; grid-template-columns: minmax(110px,.8fr) minmax(0,1.2fr); align-items: center; gap: 14px; padding-top: 8px; }
+.finance-donut { width: min(145px,100%); aspect-ratio: 1; display: grid; place-items: center; position: relative; border-radius: 50%; }
+.finance-donut::after { width: 66%; aspect-ratio: 1; position: absolute; content: ""; border-radius: 50%; background: #191919; }
+.finance-donut > span { z-index: 1; color: #e2d4c0; font-size: 9px; text-align: center; }
+.finance-donut-legend { display: grid; gap: 9px; }
+.finance-donut-legend > div { display: grid; grid-template-columns: 8px minmax(0,1fr) auto; align-items: center; gap: 7px; color: #aa9d8c; font-size: 8px; }
+.finance-donut-legend strong { color: #dfd0bb; font-size: 8px; }
+.finance-order-breakdown { margin-top: 13px; }
+.finance-order-mix { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; }
+.finance-order-mix h3 { margin: 3px 0 7px; color: #d8c9b5; font-size: 9px; font-weight: 500; }
+.finance-bill-system { margin-top: 13px; }
+.finance-bill-workspace { margin-top: 12px; }
+.finance-bill-mode-switch { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid #ffffff10; }
+.finance-bill-mode-switch button { min-height: 34px; padding: 0 12px; color: #b7aa98; border: 1px solid #ffffff12; border-radius: 4px; background: #141414; cursor: pointer; font: inherit; font-size: 9px; }
+.finance-bill-mode-switch button.finance-bill-mode-active { color: #f0dfc7; border-color: #b58b5a88; background: #8b6a4522; }
+.finance-manual-bill-hint { display: flex; align-items: center; gap: 9px; margin: 4px 0 14px; padding: 10px 12px; color: #b7aa98; border: 1px solid #ffffff10; border-radius: 4px; background: #171717; font-size: 9px; }
+.finance-manual-bill-hint > svg { flex: 0 0 auto; color: #c4a06d; }
+.finance-manual-bill-hint .panel-link { margin-left: auto; }
+.finance-manual-fields { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); align-items: end; gap: 10px; margin-bottom: 14px; }
+.finance-manual-fields label,.finance-bill-tool-panel label { min-width: 0; display: flex; flex-direction: column; gap: 6px; color: #9c9181; font-size: 8px; font-weight: 700; }
+.finance-manual-fields input,.finance-manual-fields select,.finance-bill-tool-panel input { width: 100%; min-width: 0; min-height: 36px; padding: 8px 9px; color: #e4d8c8; border: 1px solid #ffffff16; border-radius: 3px; outline: none; background: #141414; font: inherit; font-weight: 400; }
+.finance-manual-fields .finance-bill-checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
+.finance-manual-fields .finance-bill-checkbox input { width: 15px; min-height: 15px; accent-color: #b58e5e; }
+.finance-bill-intro { margin: -4px 0 13px; color: #8f877d; font-size: 8px; line-height: 1.6; }
+.finance-bill-controls { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; align-items: end; gap: 10px; }
+.finance-bill-controls label,.finance-bill-edit-panel label,.finance-bill-settings-form label { min-width: 0; display: flex; flex-direction: column; gap: 6px; color: #9c9181; font-size: 8px; font-weight: 700; }
+.finance-bill-search > span:last-child { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 9px; border: 1px solid #ffffff16; border-radius: 3px; background: #141414; }
+.finance-bill-search > span:last-child svg { flex: 0 0 auto; color: #9c9181; }
+.finance-bill-search input,.finance-bill-order-select select,.finance-bill-edit-panel input,.finance-bill-edit-panel textarea,.finance-bill-settings-form input,.finance-bill-settings-form select,.finance-bill-settings-form textarea { width: 100%; min-width: 0; min-height: 36px; padding: 8px 9px; color: #e4d8c8; border: 1px solid #ffffff16; border-radius: 3px; outline: none; background: #141414; font: inherit; font-weight: 400; }
+.finance-bill-search input { height: 32px; min-height: 0; padding: 0; border: 0; background: transparent; }
+.finance-bill-search input:focus,.finance-bill-order-select select:focus,.finance-bill-edit-panel input:focus,.finance-bill-edit-panel textarea:focus,.finance-bill-settings-form input:focus,.finance-bill-settings-form select:focus,.finance-bill-settings-form textarea:focus { border-color: #c7a27177; }
+.finance-bill-search:focus-within > span:last-child { border-color: #c7a27177; }
+.finance-bill-layout { display: grid; grid-template-columns: minmax(0,1.35fr) minmax(220px,.65fr); align-items: start; gap: 13px; margin-top: 14px; }
+.finance-bill-tools { min-width: 0; display: grid; gap: 10px; }
+.finance-bill-tool-panel { min-width: 0; padding: 13px; display: grid; align-content: start; gap: 10px; border: 1px solid #ffffff10; border-radius: 5px; background: #191919; }
+.finance-bill-tool-panel h3 { margin: 4px 0 0; color: #e3d8c8; font: 500 17px var(--serif); }
+.finance-bill-tool-panel > div:first-child > p { margin: 5px 0 0; color: #81796f; font-size: 8px; line-height: 1.55; }
+.finance-bill-menu-search { margin-top: 2px; }
+.finance-bill-menu-results { max-height: 190px; overflow-y: auto; display: grid; gap: 4px; }
+.finance-bill-menu-results button { min-width: 0; padding: 8px 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #d7c8b3; border: 1px solid #ffffff0d; border-radius: 3px; background: #141414; cursor: pointer; text-align: left; font: inherit; font-size: 9px; }
+.finance-bill-menu-results button:hover { border-color: #b58b5a66; }
+.finance-bill-menu-results button > span:first-child { min-width: 0; display: grid; gap: 3px; }
+.finance-bill-menu-results button strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finance-bill-menu-results button small,.finance-bill-added-row small { color: #897f72; font-size: 8px; font-weight: 400; }
+.finance-bill-menu-results button > span:last-child { display: flex; align-items: center; gap: 6px; color: #d6b17d; white-space: nowrap; }
+.finance-bill-custom-item { display: grid; grid-template-columns: minmax(0,1fr) minmax(90px,.55fr) auto; align-items: end; gap: 7px; padding-top: 9px; border-top: 1px solid #ffffff0c; }
+.finance-bill-custom-item .admin-action-button { min-height: 36px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; font-size: 8px; }
+.finance-bill-added-items { display: grid; gap: 7px; padding-top: 9px; border-top: 1px solid #ffffff0c; }
+.finance-bill-added-items > strong { display: flex; justify-content: space-between; color: #cbbba5; font-size: 9px; }
+.finance-bill-added-items > strong span { color: #8a6743; }
+.finance-bill-added-row { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) 58px 25px; align-items: center; gap: 6px; color: #d8c9b5; font-size: 9px; }
+.finance-bill-added-row > span { min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.finance-bill-added-row input { min-height: 30px; padding: 5px; text-align: center; }
+.finance-bill-added-row button { width: 25px; height: 28px; display: grid; place-items: center; color: #b28c65; border: 0; background: transparent; cursor: pointer; }
+.finance-bill-tool-note { margin: 0; color: #81796f; font-size: 8px; }
+.finance-bill-validation { grid-column: 1 / -1; margin: -5px 0 0; color: #e29a82; font-size: 8px; }
+.finance-bill-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.finance-bill-preview-column { min-width: 0; }
+.finance-bill-preview { width: 100%; max-width: 780px; margin: 0 auto; padding: 30px clamp(16px,5vw,52px); color: #332c25; border-radius: 5px; background: #fffdfa; box-shadow: 0 8px 28px #00000025; font-size: 10px; }
+.finance-bill-preview header { text-align: center; }
+.finance-bill-preview header img { width: 48px; height: 48px; display: block; margin: 0 auto 6px; object-fit: contain; }
+.finance-bill-preview header h3 { margin: 0 0 5px; color: #352c23; font: 600 19px var(--serif); }
+.finance-bill-preview header p { margin: 2px 0; color: #71675d; font-size: 8px; }
+.finance-bill-meta { margin: 14px 0; padding: 9px 11px; display: flex; justify-content: space-between; gap: 10px; color: #54483b; border-radius: 4px; background: #f4efe8; }
+.finance-bill-meta span { color: #796e62; }
+.finance-bill-customer { margin: 12px 0; display: flex; flex-direction: column; gap: 3px; color: #554b41; }
+.finance-bill-customer span { color: #756a5f; }
+.finance-bill-preview table { width: 100%; border-collapse: collapse; table-layout: auto; }
+.finance-bill-preview th,.finance-bill-preview td { padding: 7px 5px; text-align: right; white-space: nowrap; }
+.finance-bill-preview th:first-child,.finance-bill-preview td:first-child { width: 46%; text-align: left; white-space: normal; }
+.finance-bill-preview th { color: #fff; background: #493a2d; font-size: 8px; }
+.finance-bill-preview td { color: #51463d; border-bottom: 1px solid #eee8df; }
+.finance-bill-preview tbody tr:nth-child(even) { background: #f8f6f2; }
+.finance-bill-totals { width: min(330px,100%); margin: 12px 0 0 auto; }
+.finance-bill-totals > span { padding: 5px 7px; display: flex; justify-content: space-between; gap: 10px; color: #665b50; }
+.finance-bill-totals > span strong { white-space: nowrap; }
+.finance-bill-totals .finance-bill-grand-total { margin-top: 4px; padding: 9px; border-radius: 4px; color: #3d3024; background: #f1ece5; font-weight: 700; }
+.finance-bill-payment,.finance-bill-note { margin: 13px 0 0; color: #61564b; }
+.finance-bill-qr { width: 76px; height: 76px; display: block; margin: 14px auto 0; }
+.finance-bill-preview footer { margin-top: 17px; color: #8a6743; font-weight: 700; text-align: center; }
+.finance-bill-preview-thermal { max-width: 360px; padding: 20px 14px; font-size: 9px; }
+.finance-bill-preview-thermal header h3 { font-size: 16px; }
+.finance-bill-preview-thermal th,.finance-bill-preview-thermal td { padding: 5px 3px; font-size: 8px; }
+.finance-bill-preview-thermal th:first-child,.finance-bill-preview-thermal td:first-child { width: 42%; }
+.finance-bill-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.finance-bill-edit-panel { padding: 13px; display: grid; align-content: start; gap: 11px; border: 1px solid #ffffff10; border-radius: 5px; background: #191919; }
+.finance-bill-edit-panel h3 { margin: 5px 0 0; color: #e3d8c8; font: 500 18px var(--serif); }
+.finance-bill-edit-panel textarea,.finance-bill-settings-form textarea { resize: vertical; }
+.finance-bill-edit-panel .finance-bill-checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
+.finance-bill-checkbox input { width: 15px; min-height: 15px; accent-color: #b58e5e; }
+.finance-bill-edit-panel > p { margin: 0; color: #81796f; font-size: 8px; line-height: 1.6; }
+.finance-bill-settings { margin-top: 14px; border: 1px solid #ffffff10; border-radius: 5px; background: #191919; }
+.finance-bill-settings > summary { min-height: 46px; padding: 0 13px; display: flex; align-items: center; gap: 8px; color: #d2c2ac; cursor: pointer; list-style: none; font-size: 9px; font-weight: 600; }
+.finance-bill-settings > summary::-webkit-details-marker { display: none; }
+.finance-bill-settings > summary svg { color: #c4a06d; }
+.finance-bill-settings > summary span { margin-left: auto; color: #81796f; font-size: 8px; font-weight: 400; }
+.finance-bill-settings-form { padding: 0 13px 14px; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+.finance-bill-settings-form .finance-bill-wide-field { grid-column: span 2; }
+.finance-bill-settings-footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 5px; }
+.finance-bill-settings-footer > span { color: #81796f; font-size: 8px; }
+
+@media (max-width: 900px) {
+  .finance-bill-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .finance-bill-controls > button { grid-column: 1 / -1; justify-self: start; }
+  .finance-manual-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .finance-bill-layout { grid-template-columns: 1fr; }
+  .finance-bill-tools { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }
+  .finance-bill-edit-panel { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .finance-bill-edit-panel > div,.finance-bill-edit-panel > p { grid-column: 1 / -1; }
+}
+@media (max-width: 650px) {
+  .finance-order-mix { grid-template-columns: 1fr; gap: 10px; }
+  .finance-payment-donut { grid-template-columns: 1fr; justify-items: center; }
+  .finance-donut-legend { width: 100%; }
+  .finance-bill-controls,.finance-manual-fields,.finance-bill-tools,.finance-bill-settings-form,.finance-bill-edit-panel { grid-template-columns: 1fr; }
+  .finance-bill-controls > button,.finance-bill-settings-form .finance-bill-wide-field,.finance-bill-settings-footer,.finance-bill-edit-panel > div,.finance-bill-edit-panel > p { grid-column: 1; }
+  .finance-bill-settings-footer { align-items: flex-start; flex-direction: column; }
+  .finance-bill-preview { padding: 20px 12px; }
+  .finance-bill-preview th,.finance-bill-preview td { padding: 6px 3px; font-size: 8px; }
+  .finance-bill-meta { flex-direction: column; }
+}
+
+.finance-bill-tool-panel {
+  gap: 15px;
+  padding: 18px;
+  border-color: #d7ad7233;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #211f1c, #191817 72%);
+  box-shadow: 0 12px 30px #00000020;
+}
+.finance-bill-tool-panel h3 { margin: 3px 0 0; color: #f0e5d5; font: 600 19px var(--serif); letter-spacing: -.01em; }
+.finance-bill-tool-heading { display: flex; align-items: center; gap: 12px; padding-bottom: 4px; }
+.finance-bill-tool-heading-icon { width: 40px; height: 40px; flex: 0 0 40px; display: grid; place-items: center; color: #e2bd87; border: 1px solid #d7ad7240; border-radius: 11px; background: #d7ad7212; }
+.finance-bill-tool-heading > div { min-width: 0; }
+.finance-bill-tool-panel .finance-bill-tool-heading > div > p { margin: 5px 0 0; color: #a89d8e; font-size: 11px; line-height: 1.5; }
+.finance-bill-field-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 11px; }
+.finance-bill-tool-panel .finance-bill-field { min-width: 0; display: flex; flex-direction: column; gap: 7px; color: #d7c9b6; font-size: 11px; font-weight: 600; }
+.finance-bill-tool-panel .finance-bill-field-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.finance-bill-tool-panel .finance-bill-field-title small { color: #978a79; font-size: 9px; font-weight: 500; letter-spacing: .06em; }
+.finance-bill-tool-panel .finance-bill-field input,
+.finance-bill-tool-panel .finance-bill-field select,
+.finance-bill-tool-panel .finance-bill-field textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 10px 11px;
+  color: #f1e8dc;
+  border: 1px solid #ffffff20;
+  border-radius: 8px;
+  outline: none;
+  background: #121211;
+  font: 400 12px "DM Sans", sans-serif;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.finance-bill-tool-panel .finance-bill-field textarea { min-height: 84px; resize: vertical; }
+.finance-bill-tool-panel .finance-bill-field input:focus,
+.finance-bill-tool-panel .finance-bill-field select:focus,
+.finance-bill-tool-panel .finance-bill-field textarea:focus { border-color: #d7ad72a6; box-shadow: 0 0 0 3px #d7ad7217; }
+.finance-bill-payment-callout { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; color: #d5c3a9; border: 1px solid #d7ad7238; border-radius: 9px; background: #d7ad720d; }
+.finance-bill-payment-callout svg { flex: 0 0 auto; margin-top: 1px; color: #e2bd87; }
+.finance-bill-payment-callout p { margin: 0; font-size: 10px; line-height: 1.6; }
+.finance-bill-tool-panel .finance-bill-checkbox { display: flex; align-items: center; gap: 11px; padding: 11px 12px; color: #e3d6c3; border: 1px solid #ffffff14; border-radius: 9px; background: #ffffff05; cursor: pointer; }
+.finance-bill-tool-panel .finance-bill-checkbox input { width: 17px; height: 17px; flex: 0 0 17px; margin: 0; accent-color: #c19a67; }
+.finance-bill-tool-panel .finance-bill-checkbox span { display: grid; gap: 3px; }
+.finance-bill-tool-panel .finance-bill-checkbox strong { font-size: 11px; font-weight: 600; }
+.finance-bill-tool-panel .finance-bill-checkbox small { color: #a89d8e; font-size: 10px; font-weight: 400; }
+.finance-bill-scope-note { padding-top: 11px; color: #9e9384; border-top: 1px solid #ffffff12; font-size: 10px; line-height: 1.6; }
+.finance-bill-scope-note span { display: block; margin-bottom: 3px; color: #b7c8a9; font-size: 10px; font-weight: 700; }
+.finance-bill-tool-panel .finance-bill-validation { margin: -8px 0 0; color: #f0a48e; font-size: 10px; }
+@media (max-width: 650px) {
+  .finance-bill-tool-panel { padding: 15px; border-radius: 10px; }
+  .finance-bill-field-grid { grid-template-columns: 1fr; }
+}
+.finance-bill-records { margin-top: 14px; padding: 16px; }
+.finance-bill-records-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.finance-bill-records-heading h2 { margin: 4px 0 0; color: #eadcc9; font: 500 20px var(--serif); }
+.finance-bill-records-heading p { margin: 5px 0 0; color: #8f877d; font-size: 9px; line-height: 1.5; }
+.finance-bill-record-search { max-width: 430px; margin: 14px 0; display: grid; gap: 6px; color: #a89d8e; font-size: 9px; }
+.finance-bill-record-search > span:last-child { min-height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #ffffff16; border-radius: 7px; background: #141414; }
+.finance-bill-record-search svg { flex: 0 0 auto; color: #9c9181; }
+.finance-bill-record-search input { width: 100%; min-width: 0; color: #e4d8c8; border: 0; outline: 0; background: transparent; font: inherit; }
+.finance-bill-record-list { display: grid; gap: 7px; }
+.finance-bill-record-row { min-width: 0; padding: 10px 12px; display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 16px; border: 1px solid #ffffff0f; border-radius: 8px; background: linear-gradient(110deg,#1d1b19,#171615); }
+.finance-bill-record-main { min-width: 0; display: grid; gap: 4px; }
+.finance-bill-record-main strong { color: #e8d8c2; font-size: 11px; }
+.finance-bill-record-main span,.finance-bill-record-main small { overflow: hidden; color: #a69a89; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.finance-bill-record-main small { color: #7f776d; }
+.finance-bill-record-total { display: grid; justify-items: end; gap: 5px; }
+.finance-bill-record-total > strong { color: #dfc49c; font-size: 11px; }
+.finance-bill-record-status { padding: 3px 7px; color: #d7c9b6; border: 1px solid #ffffff16; border-radius: 20px; background: #ffffff08; font-size: 8px; text-transform: capitalize; }
+.finance-bill-record-status-paid { color: #b7d0ac; border-color: #93b77c40; background: #93b77c12; }
+.finance-bill-record-status-partially-paid { color: #e2c38f; border-color: #d1a45944; background: #d1a45912; }
+.finance-bill-record-status-unpaid { color: #e0a99a; border-color: #ca806440; background: #ca806412; }
+.finance-bill-record-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.finance-bill-record-actions .admin-action-button { min-height: 32px; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; font-size: 9px; }
+@media (max-width: 700px) {
+  .finance-bill-record-row { grid-template-columns: minmax(0,1fr) auto; gap: 10px; }
+  .finance-bill-record-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (max-width: 420px) {
+  .finance-bill-records { padding: 12px; }
+  .finance-bill-records-heading { align-items: flex-start; }
+  .finance-bill-record-row { grid-template-columns: 1fr; }
+  .finance-bill-record-total { grid-template-columns: 1fr auto; justify-items: start; align-items: center; }
+  .finance-bill-record-actions { grid-column: auto; }
+}

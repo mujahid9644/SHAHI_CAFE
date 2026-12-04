@@ -1,10 +1,14 @@
 import fs from "node:fs";
+import path from "node:path";
 import { once } from "node:events";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
+import JSZip from "jszip";
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const publicDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 const allowedFormats = new Set(["csv", "json", "xlsx", "pdf"]);
 const allowedStatuses = new Set(["New Order", "Confirmed", "Preparing", "Ready to Serve", "Completed", "Cancelled", "pending", "approved", "rejected"]);
 const allowedPaymentMethods = new Set(["cash", "card", "mobile_wallet", "bank_transfer", "other"]);
@@ -246,7 +250,7 @@ const categories = [
 ];
 
 const unavailableCategories = [
-  ["bills", "Bills and invoices", "No bill or invoice table exists in this project."],
+  ["bills", "Bills and invoices", "Saved bill records can be searched and reprinted from the Bills section; PDFs are generated on demand and are not exported here."],
   ["inventory", "Ingredients and inventory", "No ingredient, stock, or inventory records exist in this project."],
   ["employees", "Employees and admin users", "This cafe uses one environment-configured admin account; its protected password hash is not exported."],
   ["auditLogs", "Audit logs", "A dedicated audit-log table is not implemented yet."],
@@ -255,7 +259,7 @@ const unavailableCategories = [
 
 const categoryById = new Map(categories.map((category) => [category.id, category]));
 const deleteCategoryIds = ["orders", "orderItems", "transactions", "expenses", "orderMessages", "orderStatusHistory", "coupons"];
-const ownerDeletionCategoryIds = [...deleteCategoryIds, "products", "reviews", "tables", "websiteSettings"];
+const ownerDeletionCategoryIds = [...deleteCategoryIds, "billRecords", "products", "reviews", "tables", "websiteSettings"];
 const protectedTables = [
   { table: "admin_sessions", reason: "Admin authentication sessions are required to preserve sign-in security." },
   { table: "admin_credentials", reason: "The owner-managed admin password hash is authentication data and is never deleted or exported." },
@@ -279,8 +283,29 @@ const websiteSettingsDeletionCategory = {
   table: "website_settings",
   idColumn: "id",
 };
+const billRecordsDeletionCategory = {
+  id: "billRecords",
+  label: "Bill records",
+  description: "Permanently remove saved bill snapshots only; orders, payments, and transactions are kept.",
+  from: "bill_records b",
+  idExpression: "b.id",
+  idType: "text",
+  fields: [
+    ["billNumber", "Bill number", "b.bill_number"], ["mode", "Bill type", "b.mode"],
+    ["customerName", "Customer", "b.customer_name"], ["tableNumber", "Table", "b.table_number"],
+    ["total", "Total", "b.total"], ["paymentStatus", "Payment status", "b.payment_status"],
+    ["createdAt", "Issued at", "b.created_at"],
+  ],
+  dateField: "b.created_at",
+  searchFields: ["b.bill_number", "b.customer_name", "b.table_number"],
+  orderBy: "b.created_at DESC,b.bill_number",
+  table: "bill_records",
+  idColumn: "id",
+};
 const deleteCategoryById = new Map(ownerDeletionCategoryIds.map((id) => {
-  const category = categoryById.get(id) || websiteSettingsDeletionCategory;
+  const category = id === "billRecords"
+    ? billRecordsDeletionCategory
+    : categoryById.get(id) || websiteSettingsDeletionCategory;
   const table = {
     orders: "orders",
     orderItems: "order_items",
@@ -292,6 +317,7 @@ const deleteCategoryById = new Map(ownerDeletionCategoryIds.map((id) => {
     orderStatusHistory: "order_status_history",
     tables: "cafe_tables",
     coupons: "coupons",
+    billRecords: "bill_records",
     websiteSettings: "website_settings",
   }[id];
   const idColumn = {
@@ -305,6 +331,7 @@ const deleteCategoryById = new Map(ownerDeletionCategoryIds.map((id) => {
     orderStatusHistory: "id",
     tables: "id",
     coupons: "code",
+    billRecords: "id",
     websiteSettings: "id",
   }[id];
   return [id, { ...category, table, idColumn }];
@@ -984,7 +1011,7 @@ async function deleteSelectiveRecordsAsync(db, request, snapshot) {
 function deleteInOrderSync(db, request, snapshot, defaultSiteSettings) {
   const counts = new Map(snapshot.categoryCounts.map((entry) => [entry.id, entry.count]));
   const deleted = [];
-  const order = ["orderMessages", "orderStatusHistory", "orderItems", "transactions", "orders", "reviews", "products", "expenses", "coupons", "tables", "websiteSettings"];
+  const order = ["billRecords", "orderMessages", "orderStatusHistory", "orderItems", "transactions", "orders", "reviews", "products", "expenses", "coupons", "tables", "websiteSettings"];
   for (const id of order) {
     if (!request.categoryIds.includes(id)) continue;
     const category = deleteCategoryById.get(id);
@@ -1014,7 +1041,7 @@ function deleteInOrderSync(db, request, snapshot, defaultSiteSettings) {
 async function deleteInOrderAsync(db, request, snapshot, defaultSiteSettings) {
   const counts = new Map(snapshot.categoryCounts.map((entry) => [entry.id, entry.count]));
   const deleted = [];
-  const order = ["orderMessages", "orderStatusHistory", "orderItems", "transactions", "orders", "reviews", "products", "expenses", "coupons", "tables", "websiteSettings"];
+  const order = ["billRecords", "orderMessages", "orderStatusHistory", "orderItems", "transactions", "orders", "reviews", "products", "expenses", "coupons", "tables", "websiteSettings"];
   for (const id of order) {
     if (!request.categoryIds.includes(id)) continue;
     const category = deleteCategoryById.get(id);
@@ -1165,6 +1192,152 @@ export async function getExportRows(db, categoryId, filters, selectionMode = "al
   return db.prepare(query.selectSql).all(...query.values, limit, offset);
 }
 
+export async function getDashboardAnalytics(db, filters) {
+  const timestampWhere = filters.startDate
+    ? "date(%s,'+6 hours') BETWEEN ? AND ?"
+    : "1=1";
+  const timeValues = filters.startDate ? [filters.startDate, filters.endDate] : [];
+  const whereFor = (expression) => timestampWhere.replace("%s", expression);
+  const [
+    sales,
+    dailySales,
+    expenseSummary,
+    costs,
+    refunds,
+    paymentMethods,
+    categoriesByRevenue,
+    itemsByRevenue,
+    statuses,
+    orderTypes,
+    peakHours,
+    coupons,
+    tableSales,
+    reviews,
+    tracking,
+  ] = await Promise.all([
+    db.prepare(`
+      SELECT COALESCE(SUM(subtotal),0) AS grossSales,COALESCE(SUM(discount),0) AS discounts,COUNT(*) AS totalOrders,
+        MIN(date(created_at,'+6 hours')) AS firstDay,MAX(date(created_at,'+6 hours')) AS lastDay
+      FROM orders WHERE status='Completed' AND ${whereFor("created_at")}
+    `).get(...timeValues),
+    db.prepare(`
+      SELECT date(created_at,'+6 hours') AS day,SUM(subtotal) AS amount FROM orders
+      WHERE status='Completed' AND ${whereFor("created_at")}
+      GROUP BY date(created_at,'+6 hours') ORDER BY day
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT COUNT(*) AS entryCount,COALESCE(SUM(amount),0) AS expenses,
+        COALESCE(SUM(CASE WHEN category!='Ingredients' THEN amount ELSE 0 END),0) AS operatingExpenses
+      FROM expenses WHERE ${filters.startDate ? "date BETWEEN ? AND ?" : "1=1"}
+    `).get(...(filters.startDate ? [filters.startDate, filters.endDate] : [])),
+    db.prepare(`
+      SELECT COALESCE(SUM(oi.unit_cost * oi.quantity),0) AS cogs,
+        COUNT(CASE WHEN oi.unit_cost IS NULL THEN 1 END) AS missingCostItems,
+        COALESCE(SUM(oi.quantity),0) AS itemQuantity
+      FROM order_items oi JOIN orders o ON o.id=oi.order_id
+      WHERE o.status='Completed' AND ${whereFor("o.created_at")}
+    `).get(...timeValues),
+    db.prepare(`
+      SELECT COALESCE(SUM(t.amount),0) AS refunds FROM payment_transactions t
+      JOIN orders o ON o.id=t.order_id
+      WHERE t.transaction_type='refund' AND o.status='Completed' AND ${whereFor("t.created_at")}
+    `).get(...timeValues),
+    db.prepare(`
+      SELECT t.payment_method AS method,
+        SUM(CASE WHEN t.transaction_type='payment' THEN t.amount WHEN t.transaction_type='refund' THEN -t.amount ELSE 0 END) AS amount
+      FROM payment_transactions t
+      WHERE t.transaction_type IN ('payment','refund') AND ${whereFor("t.created_at")}
+        AND (t.transaction_type!='payment' OR NOT EXISTS (
+          SELECT 1 FROM payment_transactions v WHERE v.transaction_type='void' AND v.reference_transaction_id=t.id
+        ))
+      GROUP BY t.payment_method ORDER BY amount DESC
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT COALESCE(m.category,'Uncategorized') AS category,SUM(oi.unit_price * oi.quantity) AS amount
+      FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN menu_items m ON m.id=oi.item_id
+      WHERE o.status='Completed' AND ${whereFor("o.created_at")}
+      GROUP BY COALESCE(m.category,'Uncategorized') ORDER BY amount DESC
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT oi.item_name AS name,SUM(oi.quantity) AS quantity,SUM(oi.unit_price * oi.quantity) AS amount
+      FROM order_items oi JOIN orders o ON o.id=oi.order_id
+      WHERE o.status='Completed' AND ${whereFor("o.created_at")}
+      GROUP BY oi.item_name ORDER BY quantity DESC,amount DESC LIMIT 10
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT status,COUNT(*) AS count FROM orders WHERE ${whereFor("created_at")}
+      GROUP BY status ORDER BY count DESC
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT order_type AS orderType,COUNT(*) AS count FROM orders WHERE ${whereFor("created_at")}
+      GROUP BY order_type ORDER BY count DESC
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT (CAST(SUBSTR(created_at,12,2) AS INTEGER) + 6) % 24 AS hour,COUNT(*) AS count
+      FROM orders WHERE ${whereFor("created_at")}
+      GROUP BY (CAST(SUBSTR(created_at,12,2) AS INTEGER) + 6) % 24 ORDER BY hour
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT coupon_code AS code,COUNT(*) AS count,SUM(discount) AS discount FROM orders
+      WHERE status='Completed' AND coupon_code!='' AND ${whereFor("created_at")}
+      GROUP BY coupon_code ORDER BY count DESC
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT table_number AS tableNumber,SUM(total) AS amount,COUNT(*) AS count FROM orders
+      WHERE status='Completed' AND ${whereFor("created_at")}
+      GROUP BY table_number ORDER BY amount DESC
+    `).all(...timeValues),
+    db.prepare(`
+      SELECT rating,COUNT(*) AS count FROM customer_reviews
+      WHERE is_demo=0 AND status='approved' AND ${whereFor("created_at")}
+      GROUP BY rating ORDER BY rating
+    `).all(...timeValues),
+    db.prepare("SELECT value FROM finance_metadata WHERE metadata_key='tracking_started_at'").get(),
+  ]);
+  const amount = (value) => Number(value || 0);
+  const dayNameTotals = Array.from({ length: 7 }, (_, index) => ({ day: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][index], amount: 0 }));
+  for (const point of dailySales) {
+    const weekday = new Date(`${String(point.day).slice(0, 10)}T12:00:00Z`).getUTCDay();
+    dayNameTotals[weekday].amount += amount(point.amount);
+  }
+  const start = filters.startDate || sales.firstDay;
+  const end = filters.endDate || sales.lastDay;
+  const dayCount = start && end ? Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / dayMs) + 1 : 0;
+  const trackingStart = tracking?.value ? new Date(new Date(String(tracking.value).replace(" ", "T") + (/[zZ]|[+-]\d{2}:\d{2}$/.test(tracking.value) ? "" : "Z")).getTime() + dhakaOffsetMs).toISOString().slice(0, 10) : "";
+  const refundsCovered = !trackingStart || !start || start > trackingStart;
+  const netRevenue = refundsCovered ? amount(sales.grossSales) - amount(sales.discounts) - amount(refunds.refunds) : null;
+  const cogs = amount(costs.missingCostItems) ? null : amount(costs.cogs);
+  const netProfit = netRevenue === null || cogs === null ? null : netRevenue - amount(expenseSummary.operatingExpenses) - cogs;
+  const reviewCount = reviews.reduce((sum, item) => sum + amount(item.count), 0);
+  const reviewAverage = reviewCount ? reviews.reduce((sum, item) => sum + amount(item.rating) * amount(item.count), 0) / reviewCount : null;
+  return {
+    kpis: {
+      totalRevenue: amount(sales.grossSales),
+      dailyAverage: dayCount ? amount(sales.grossSales) / dayCount : 0,
+      totalOrders: amount(sales.totalOrders),
+      averageOrderValue: amount(sales.totalOrders) ? amount(sales.grossSales) / amount(sales.totalOrders) : 0,
+      itemQuantity: amount(costs.itemQuantity),
+      expenses: amount(expenseSummary.entryCount) ? amount(expenseSummary.expenses) : null,
+      netProfit,
+    },
+    charts: {
+      byDate: dailySales.map((item) => ({ label: String(item.day).slice(0, 10), value: amount(item.amount) })),
+      byDayName: dayNameTotals,
+      paymentMethods: paymentMethods.map((item) => ({ label: item.method || "Not specified", value: amount(item.amount) })).filter((item) => item.value > 0),
+      categories: categoriesByRevenue.map((item) => ({ label: item.category, value: amount(item.amount) })),
+      topItems: itemsByRevenue.map((item) => ({ label: item.name, value: amount(item.quantity), detail: amount(item.amount) })),
+      statuses: statuses.map((item) => ({ label: item.status, value: amount(item.count) })),
+      orderTypes: orderTypes.map((item) => ({ label: item.orderType === "dine_in" ? "Dine-in" : "Online", value: amount(item.count) })),
+      peakHours: peakHours.map((item) => ({ label: `${String(item.hour).padStart(2, "0")}:00`, value: amount(item.count) })),
+      coupons: coupons.map((item) => ({ label: item.code, value: amount(item.count), detail: amount(item.discount) })),
+      tables: tableSales.map((item) => ({ label: `Table ${item.tableNumber}`, value: amount(item.amount) })),
+      reviews: reviews.map((item) => ({ label: `${item.rating} stars`, value: amount(item.count) })),
+      reviewAverage,
+      reviewCount,
+    },
+  };
+}
+
 export async function previewExport(db, request) {
   return Promise.all(request.categoryIds.map(async (categoryId) => {
     const category = getCategory(categoryId);
@@ -1230,6 +1403,126 @@ function drawPdfFooter(doc, pageNumber) {
   doc.restore();
   doc.x = x;
   doc.y = y;
+}
+
+function exportDisplayDate(value) {
+  if (typeof value !== "string") return String(value ?? "—");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return new Date(`${value}T12:00:00Z`).toLocaleDateString("en-BD", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" });
+  }
+  const timestamp = Date.parse(`${value.replace(" ", "T")}${/(Z|[+-]\d{2}:\d{2})$/i.test(value) ? "" : "Z"}`);
+  return Number.isFinite(timestamp)
+    ? new Date(timestamp).toLocaleString("en-BD", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" })
+    : value;
+}
+
+function pdfCellValue(key, value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (moneyKeys.has(key) && Number.isFinite(Number(value))) return formatPdfMoney(value);
+  if (/(At|Date|date|expiresAt)$/i.test(key)) return exportDisplayDate(String(value));
+  return String(value);
+}
+
+export function formatPdfMoney(value) {
+  return `BDT ${Number(value).toLocaleString("en-US")}`;
+}
+
+function chartPanel(doc, x, y, width, height, title) {
+  doc.save().roundedRect(x, y, width, height, 5).fill("#f5f2ee").restore();
+  doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#493a2d").text(title, x + 8, y + 6, { width: width - 16, lineBreak: false });
+  return { x: x + 8, y: y + 20, width: width - 16, height: height - 26 };
+}
+
+function drawPdfBarChart(doc, panel, data, { currency = true } = {}) {
+  const shown = data.slice(0, 5);
+  if (!shown.length) {
+    doc.font("Helvetica").fontSize(7).fillColor("#807468").text("No data in this range", panel.x, panel.y + 10);
+    return;
+  }
+  const max = Math.max(1, ...shown.map((item) => Number(item.value)));
+  const labelWidth = Math.min(115, panel.width * 0.35);
+  const valueWidth = 55;
+  const barSpace = panel.width - labelWidth - valueWidth - 8;
+  const rowHeight = Math.min(9, panel.height / shown.length);
+  shown.forEach((item, index) => {
+    const rowY = panel.y + index * rowHeight;
+    const label = String(item.label).length > 19 ? `${String(item.label).slice(0, 18)}…` : String(item.label);
+    doc.font("Helvetica").fontSize(6).fillColor("#6f6256").text(label, panel.x, rowY, { width: labelWidth - 4, lineBreak: false });
+    doc.save().roundedRect(panel.x + labelWidth, rowY + 1, barSpace, 5, 2).fill("#e5ded5").restore();
+    const fillWidth = Math.max(2, Number(item.value) / max * barSpace);
+    doc.save().roundedRect(panel.x + labelWidth, rowY + 1, fillWidth, 5, 2).fill("#ad8658").restore();
+    const value = currency ? formatPdfMoney(item.value) : Number(item.value).toLocaleString("en-US");
+    doc.font("Helvetica-Bold").fontSize(5.5).fillColor("#493a2d").text(value, panel.x + labelWidth + barSpace + 4, rowY, { width: valueWidth, lineBreak: false });
+  });
+}
+
+function drawPdfLineChart(doc, panel, data) {
+  if (!data.length) {
+    doc.font("Helvetica").fontSize(7).fillColor("#807468").text("No sales in this range", panel.x, panel.y + 10);
+    return;
+  }
+  const values = data.map((item) => Number(item.value));
+  const max = Math.max(1, ...values);
+  const plotTop = panel.y + 1;
+  const plotBottom = panel.y + panel.height - 11;
+  const plotHeight = Math.max(10, plotBottom - plotTop);
+  const plotWidth = panel.width - 12;
+  doc.save().strokeColor("#e2dbd2").lineWidth(0.5).moveTo(panel.x, plotBottom).lineTo(panel.x + plotWidth, plotBottom).stroke().restore();
+  doc.save().strokeColor("#b18454").lineWidth(1.7);
+  data.forEach((item, index) => {
+    const pointX = panel.x + (index / Math.max(data.length - 1, 1)) * plotWidth;
+    const pointY = plotBottom - (Number(item.value) / max) * plotHeight;
+    if (index === 0) doc.moveTo(pointX, pointY);
+    else doc.lineTo(pointX, pointY);
+  });
+  doc.stroke().restore();
+  const first = String(data[0].label).slice(5);
+  const last = String(data[data.length - 1].label).slice(5);
+  doc.font("Helvetica").fontSize(5.5).fillColor("#807468").text(first, panel.x, plotBottom + 2, { lineBreak: false });
+  doc.text(last, panel.x + plotWidth - 35, plotBottom + 2, { width: 35, align: "right", lineBreak: false });
+}
+
+function drawPdfDonutChart(doc, panel, data) {
+  const values = data.map((item) => Math.max(0, Number(item.value)));
+  const total = values.reduce((sum, value) => sum + value, 0);
+  if (!total) {
+    doc.font("Helvetica").fontSize(7).fillColor("#807468").text("No payment records in this range", panel.x, panel.y + 10);
+    return;
+  }
+  const cx = panel.x + 43;
+  const cy = panel.y + panel.height / 2;
+  const radius = Math.min(20, panel.height / 2 - 1);
+  const colors = ["#b18454", "#809b83", "#9d83aa", "#c8876e", "#6f9ca5", "#c1a977"];
+  let angle = -Math.PI / 2;
+  values.forEach((value, index) => {
+    if (!value) return;
+    const next = angle + value / total * Math.PI * 2;
+    doc.save().fillColor(colors[index % colors.length]).moveTo(cx, cy)
+      .lineTo(cx + radius * Math.cos(angle), cy + radius * Math.sin(angle))
+      .arc(cx, cy, radius, angle, next).lineTo(cx, cy).fill().restore();
+    angle = next;
+  });
+  doc.save().fillColor("#f5f2ee").circle(cx, cy, radius * 0.56).fill().restore();
+  doc.font("Helvetica-Bold").fontSize(6).fillColor("#493a2d").text(formatPdfMoney(total), cx - 28, cy - 3, { width: 56, align: "center", lineBreak: false });
+  const legendX = panel.x + 85;
+  const legendY = panel.y + 2;
+  data.slice(0, 4).forEach((item, index) => {
+    doc.save().fillColor(colors[index % colors.length]).circle(legendX, legendY + index * 10 + 3, 2.5).fill().restore();
+    doc.font("Helvetica").fontSize(6).fillColor("#6f6256").text(String(item.label).slice(0, 18), legendX + 6, legendY + index * 10, { width: panel.width - 95, lineBreak: false });
+  });
+}
+
+function dashboardKpis(analytics) {
+  const entries = [
+    ["TOTAL SALES REVENUE", analytics.kpis.totalRevenue, true],
+    ["PER-DAY AVERAGE", analytics.kpis.dailyAverage, true],
+    ["TOTAL ORDERS", analytics.kpis.totalOrders, false],
+    ["AVERAGE ORDER VALUE", analytics.kpis.averageOrderValue, true],
+    ["MENU ITEMS SOLD", analytics.kpis.itemQuantity, false],
+  ];
+  if (analytics.kpis.expenses !== null) entries.push(["EXPENSES", analytics.kpis.expenses, true]);
+  if (analytics.kpis.netProfit !== null) entries.push(["NET PROFIT", analytics.kpis.netProfit, true]);
+  return entries;
 }
 
 async function* categoryRows(db, categoryId, filters, selectionMode, selectedIds, onProgress) {
@@ -1338,7 +1631,135 @@ function safeSheetName(name, used) {
   return candidate;
 }
 
+function dashboardChartModels(analytics) {
+  const charts = analytics.charts;
+  const models = [
+    { title: "Sales revenue by date", kind: "line", data: charts.byDate },
+    { title: "Sales revenue by day name", kind: "bar", data: charts.byDayName },
+    { title: "Sales by payment method", kind: "doughnut", data: charts.paymentMethods },
+    { title: "Sales revenue by food category", kind: "horizontal", data: charts.categories },
+    { title: "Sales revenue by item", kind: "horizontal", data: charts.topItems.map((item) => ({ label: item.label, value: item.detail })) },
+    { title: "Order status breakdown", kind: "horizontal", data: charts.statuses },
+    { title: "Order type", kind: "doughnut", data: charts.orderTypes },
+    { title: "Peak hours · Dhaka", kind: "bar", data: charts.peakHours },
+    { title: "Coupon / offer usage", kind: "horizontal", data: charts.coupons },
+    { title: "Table-wise sales", kind: "horizontal", data: charts.tables },
+    { title: "Review rating summary", kind: "bar", data: charts.reviews },
+  ];
+  return models.filter((model) => model.data.length && model.data.some((item) => Number(item.value) > 0));
+}
+
+function excelColumnName(number) {
+  let value = number;
+  let result = "";
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    result = String.fromCharCode(65 + remainder) + result;
+    value = Math.floor((value - 1) / 26);
+  }
+  return result;
+}
+
+async function estimateColumnWidths(db, category, request) {
+  const widths = category.fields.map(([_key, label]) => Math.min(42, Math.max(12, label.length + 2)));
+  let sampled = 0;
+  for await (const row of categoryRows(db, category.id, request.filters, request.selectionMode, request.selectedIds[category.id])) {
+    category.fields.forEach(([key], index) => {
+      const value = row[key];
+      if (value !== null && value !== undefined) widths[index] = Math.min(42, Math.max(widths[index], String(value).length + 2));
+    });
+    sampled += 1;
+    if (sampled >= 5000) break;
+  }
+  return widths;
+}
+
+function chartCache(tag, values, stringify) {
+  return `<c:ptCount val="${values.length}"/>${values.map((value, index) => `<c:pt idx="${index}"><c:v>${xmlEscape(stringify(value))}</c:v></c:pt>`).join("")}`;
+}
+
+function xmlEscape(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;",
+  }[character]));
+}
+
+function chartTitleXml(title) {
+  return `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang="en-US" sz="1300" b="1"/><a:t>${xmlEscape(title)}</a:t></a:r><a:endParaRPr lang="en-US"/></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`;
+}
+
+function nativeChartXml(model, index, range) {
+  const categoriesFormula = `'Dashboard'!$A$${range.start}:$A$${range.end}`;
+  const valuesFormula = `'Dashboard'!$B$${range.start}:$B$${range.end}`;
+  const categories = model.data.map((item) => item.label);
+  const values = model.data.map((item) => Number(item.value));
+  const colors = ["B58B5A", "7E9F87", "9474A6", "C97F6B", "6E9BA5", "C4AE75", "A56F8B"];
+  const seriesXml = `<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>${xmlEscape(model.title)}</c:v></c:tx>
+    ${model.kind === "doughnut" ? "" : `<c:spPr><a:solidFill><a:srgbClr val="${colors[index % colors.length]}"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="${colors[index % colors.length]}"/></a:solidFill></a:ln></c:spPr>`}
+    <c:cat><c:strRef><c:f>${categoriesFormula}</c:f><c:strCache>${chartCache("str", categories, String)}</c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>${valuesFormula}</c:f><c:numCache><c:formatCode>General</c:formatCode>${chartCache("num", values, String)}</c:numCache></c:numRef></c:val></c:ser>`;
+  const axes = model.kind === "doughnut" ? "" : `<c:catAx><c:axId val="${1000 + index * 2}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:crossAx val="${1001 + index * 2}"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>
+    <c:valAx><c:axId val="${1001 + index * 2}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val="E7E1D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="#,##0" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="${1000 + index * 2}"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`;
+  const axisReferences = model.kind === "doughnut" ? "" : `<c:axId val="${1000 + index * 2}"/><c:axId val="${1001 + index * 2}"/>`;
+  const plot = model.kind === "line"
+    ? `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${seriesXml}<c:smooth val="0"/>${axisReferences}${axes}</c:lineChart>`
+    : model.kind === "doughnut"
+      ? `<c:doughnutChart><c:varyColors val="1"/>${seriesXml}<c:holeSize val="62"/><c:firstSliceAng val="270"/></c:doughnutChart>`
+      : `<c:barChart><c:barDir val="${model.kind === "horizontal" ? "bar" : "col"}"/><c:grouping val="clustered"/><c:varyColors val="0"/>${seriesXml}<c:gapWidth val="70"/><c:overlap val="0"/>${axisReferences}${axes}</c:barChart>`;
+  const legend = model.kind === "doughnut" ? '<c:legend><c:legendPos val="r"/><c:layout/><c:overlay val="0"/></c:legend>' : "";
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+    <c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/><c:chart>${chartTitleXml(model.title)}
+    <c:plotArea><c:layout/>${plot}</c:plotArea>${legend}<c:plotVisOnly val="0"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
+}
+
+function drawingAnchor(modelIndex, chartRelationshipId) {
+  const chartRow = 9 + Math.floor(modelIndex / 2) * 13;
+  const chartColumn = (modelIndex % 2) * 6;
+  const from = `<xdr:col>${chartColumn}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${chartRow}</xdr:row><xdr:rowOff>0</xdr:rowOff>`;
+  const to = `<xdr:col>${chartColumn + 6}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${chartRow + 12}</xdr:row><xdr:rowOff>0</xdr:rowOff>`;
+  return `<xdr:twoCellAnchor><xdr:from>${from}</xdr:from><xdr:to>${to}</xdr:to><xdr:graphicFrame macro="">
+    <xdr:nvGraphicFramePr><xdr:cNvPr id="${modelIndex + 2}" name="Chart ${modelIndex + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>
+    <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${chartRelationshipId}"/></a:graphicData></a:graphic>
+    </xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>`;
+}
+
+async function injectNativeCharts(outputPath, chartRanges) {
+  const zip = await JSZip.loadAsync(await fs.promises.readFile(outputPath));
+  const chartAnchors = chartRanges.map((range, index) => drawingAnchor(index, `rId${index + 2}`)).join("");
+  const logoPath = path.join(publicDirectory, "logo.png");
+  let logoAnchor = "";
+  let logoRelationship = "";
+  if (fs.existsSync(logoPath)) {
+    logoAnchor = `<xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>100000</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>100000</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+      <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1" name="SHAHI CAFE logo"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1" cy="1"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`;
+    logoRelationship = `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/logo.png"/>`;
+    zip.file("xl/media/logo.png", await fs.promises.readFile(logoPath));
+  }
+  const drawing = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+    ${logoAnchor}${chartAnchors}</xdr:wsDr>`;
+  zip.file("xl/drawings/drawing1.xml", drawing);
+  const chartRelationships = chartRanges.map((_, index) => `<Relationship Id="rId${index + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${index + 1}.xml"/>`).join("");
+  zip.file("xl/drawings/_rels/drawing1.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${logoRelationship}${chartRelationships}</Relationships>`);
+  chartRanges.forEach((range, index) => zip.file(`xl/charts/chart${index + 1}.xml`, nativeChartXml(range.model, index, range)));
+  const worksheetPath = "xl/worksheets/sheet1.xml";
+  const worksheet = await zip.file(worksheetPath).async("string");
+  zip.file(worksheetPath, worksheet.replace("</worksheet>", '<drawing r:id="rIdDashboardDrawing"/></worksheet>'));
+  zip.file("xl/worksheets/_rels/sheet1.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDashboardDrawing" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`);
+  const contentTypes = await zip.file("[Content_Types].xml").async("string");
+  const additions = [
+    '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>',
+    ...chartRanges.map((_, index) => `<Override PartName="/xl/charts/chart${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`),
+  ].join("");
+  const imageDefault = /<Default Extension="png"/i.test(contentTypes) ? "" : '<Default Extension="png" ContentType="image/png"/>';
+  zip.file("[Content_Types].xml", contentTypes.replace("</Types>", `${imageDefault}${additions}</Types>`));
+  await fs.promises.writeFile(outputPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }), { mode: 0o600 });
+}
+
 async function writeXlsx(db, request, outputPath, onProgress, categoryCounts) {
+  const analytics = await getDashboardAnalytics(db, request.filters);
+  const chartModels = dashboardChartModels(analytics);
   const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
     filename: outputPath,
     useStyles: true,
@@ -1346,53 +1767,127 @@ async function writeXlsx(db, request, outputPath, onProgress, categoryCounts) {
   });
   workbook.creator = "SHAHI CAFE";
   workbook.created = new Date();
-  const summary = workbook.addWorksheet("Export summary");
-  summary.columns = [{ header: "Export details", key: "label", width: 28 }, { header: "Value", key: "value", width: 50 }];
-  const summaryRows = [
-    { label: "Generated at (UTC)", value: new Date().toISOString() },
-    { label: "Date filter", value: request.filters.startDate ? `${request.filters.startDate} to ${request.filters.endDate} (Bangladesh date)` : "All available records" },
-    { label: "Search", value: request.filters.search || "—" },
-    { label: "Selected data", value: request.categoryIds.join(", ") },
-    ...categoryCounts.map((entry) => ({ label: entry.label, value: entry.count })),
+  const dashboard = workbook.addWorksheet("Dashboard", { views: [{ state: "frozen", ySplit: 3 }] });
+  dashboard.columns = Array.from({ length: 12 }, () => ({ width: 12 }));
+  const generated = new Intl.DateTimeFormat("en-BD", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" }).format(new Date());
+  const titleCells = Array(12).fill("");
+  titleCells[3] = "SHAHI CAFE · RESTAURANT REVENUE INSIGHTS";
+  const titleRow = dashboard.addRow(titleCells);
+  titleRow.height = 30;
+  for (let index = 1; index <= 12; index += 1) titleRow.getCell(index).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF26211D" } };
+  titleRow.getCell(4).font = { bold: true, size: 18, color: { argb: "FFE2BD87" } };
+  titleRow.commit();
+  const subtitleCells = Array(12).fill("");
+  subtitleCells[3] = `Generated ${generated} · Asia/Dhaka · ${request.filters.startDate ? `${request.filters.startDate} to ${request.filters.endDate}` : "All available dates"}`;
+  const subtitleRow = dashboard.addRow(subtitleCells);
+  subtitleRow.height = 22;
+  for (let index = 1; index <= 12; index += 1) subtitleRow.getCell(index).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF26211D" } };
+  subtitleRow.getCell(4).font = { size: 10, color: { argb: "FFC5B8A7" } };
+  subtitleRow.commit();
+  const kpiCards = [
+    ["TOTAL SALES REVENUE", analytics.kpis.totalRevenue],
+    ["PER-DAY AVERAGE", analytics.kpis.dailyAverage],
+    ["TOTAL ORDERS", analytics.kpis.totalOrders],
+    ["AVERAGE ORDER VALUE", analytics.kpis.averageOrderValue],
   ];
-  for (const row of summaryRows) summary.addRow(row);
-  summary.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
-  summary.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF5B4636" } };
-  summary.commit();
-  const usedNames = new Set(["export summary"]);
+  const secondKpiCards = [
+    ["MENU ITEMS SOLD", analytics.kpis.itemQuantity],
+    ...(analytics.kpis.expenses === null ? [] : [["EXPENSES", analytics.kpis.expenses]]),
+    ...(analytics.kpis.netProfit === null ? [] : [["NET PROFIT", analytics.kpis.netProfit]]),
+    ["EXPORTED RECORDS", categoryCounts.reduce((total, entry) => total + entry.count, 0)],
+  ];
+  const writeKpiRow = (labels) => {
+    const labelRow = dashboard.addRow(Array.from({ length: 12 }, (_, index) => index % 3 === 0 ? labels[index / 3]?.[0] || "" : ""));
+    const valueRow = dashboard.addRow(Array.from({ length: 12 }, (_, index) => index % 3 === 0 ? labels[index / 3]?.[1] ?? null : null));
+    labelRow.height = 18;
+    valueRow.height = 27;
+    for (let index = 1; index <= 12; index += 1) {
+      labelRow.getCell(index).fill = valueRow.getCell(index).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF3A332D" } };
+      labelRow.getCell(index).border = valueRow.getCell(index).border = { bottom: { style: "thin", color: { argb: "FF6E5740" } } };
+      labelRow.getCell(index).font = { bold: true, size: 8, color: { argb: "FFC5B8A7" } };
+      valueRow.getCell(index).font = { bold: true, size: 15, color: { argb: "FFE2BD87" } };
+      if (index % 3 === 1 && !["TOTAL ORDERS", "MENU ITEMS SOLD", "EXPORTED RECORDS"].includes(labels[Math.floor((index - 1) / 3)]?.[0])) {
+        valueRow.getCell(index).numFmt = '"৳"#,##0.00;[Red]-"৳"#,##0.00';
+      }
+    }
+    labelRow.commit();
+    valueRow.commit();
+  };
+  writeKpiRow(kpiCards);
+  dashboard.addRow([]).commit();
+  writeKpiRow(secondKpiCards);
+  dashboard.addRow(["", "Dashboard charts · visual summaries use completed sales unless otherwise noted"]).commit();
+  const chartRanges = [];
+  let sourceRow = 90;
+  for (const model of chartModels) {
+    const first = sourceRow + 1;
+    const header = dashboard.addRow([model.title, "Value"]);
+    header.hidden = true;
+    header.commit();
+    for (const entry of model.data) {
+      const row = dashboard.addRow([entry.label, entry.value]);
+      row.hidden = true;
+      row.commit();
+    }
+    const last = first + model.data.length - 1;
+    chartRanges.push({ model, start: first + 1, end: last + 1 });
+    sourceRow = last + 2;
+  }
+  dashboard.commit();
+  const usedNames = new Set(["dashboard"]);
   for (const categoryId of request.categoryIds) {
     const category = categoryById.get(categoryId);
-    const sheet = workbook.addWorksheet(safeSheetName(category.label, usedNames));
-    sheet.columns = category.fields.map(([key, label]) => ({
+    const sheet = workbook.addWorksheet(safeSheetName(category.label, usedNames), { views: [{ state: "frozen", ySplit: 1 }] });
+    const widths = await estimateColumnWidths(db, category, request);
+    sheet.columns = category.fields.map(([key, label], index) => ({
       header: label,
       key,
-      width: Math.min(42, Math.max(14, label.length + 3)),
+      width: widths[index],
       style: moneyKeys.has(key)
         ? { numFmt: '"৳"#,##0.00;[Red]-"৳"#,##0.00' }
         : {},
     }));
-    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
-    sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF5B4636" } };
-    for await (const row of categoryRows(db, categoryId, request.filters, request.selectionMode, request.selectedIds[categoryId], onProgress)) {
-      const excelRow = sheet.addRow(formattedRow(category, row));
-      category.fields.forEach(([key], index) => {
-        if (!/(At|Date|date|expiresAt)$/i.test(key)) return;
-        const dateOnly = typeof row[key] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row[key]);
-        excelRow.getCell(index + 1).numFmt = dateOnly ? "dd mmm yyyy" : "dd mmm yyyy hh:mm";
-      });
-      excelRow.commit();
+    sheet.autoFilter = { from: "A1", to: `${excelColumnName(category.fields.length)}1` };
+    const titleRow = sheet.getRow(1);
+    titleRow.height = 24;
+    titleRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
+    titleRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF5B4636" } };
+    titleRow.commit();
+    if (!categoryCounts.find((entry) => entry.id === categoryId)?.count) {
+      const empty = sheet.addRow({ [category.fields[0][0]]: "No data in this range." });
+      empty.font = { italic: true, color: { argb: "FF75685C" } };
+      empty.commit();
+    } else {
+      let index = 0;
+      for await (const row of categoryRows(db, categoryId, request.filters, request.selectionMode, request.selectedIds[categoryId], onProgress)) {
+        const excelRow = sheet.addRow(formattedRow(category, row));
+        if (index % 2 === 1) excelRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8F5F0" } };
+        category.fields.forEach(([key], columnIndex) => {
+          if (!/(At|Date|date|expiresAt)$/i.test(key)) return;
+          const dateOnly = typeof row[key] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row[key]);
+          excelRow.getCell(columnIndex + 1).numFmt = dateOnly ? "dd mmm yyyy" : "dd mmm yyyy hh:mm";
+        });
+        excelRow.commit();
+        index += 1;
+      }
     }
     sheet.commit();
   }
   await workbook.commit();
+  await injectNativeCharts(outputPath, chartRanges);
 }
 
 async function writePdf(db, request, outputPath, onProgress, categoryCounts) {
-  const doc = new PDFDocument({ size: "A4", layout: "landscape", margins: { top: 42, right: 38, bottom: 45, left: 38 }, bufferPages: false });
+  const analytics = await getDashboardAnalytics(db, request.filters);
+  const chartModels = dashboardChartModels(analytics);
+  const doc = new PDFDocument({ size: "A4", layout: "landscape", margins: { top: 24, right: 24, bottom: 30, left: 24 }, bufferPages: false });
   const stream = fs.createWriteStream(outputPath, { flags: "wx", mode: 0o600 });
   const tracker = watchWritable(stream);
   let pageNumber = 1;
   let documentBytes = 0;
+  let activeTable = null;
+  let tableWidths = [];
+  let drawRepeatedTableHeader = () => {};
   doc.on("data", (chunk) => {
     documentBytes += chunk.length;
     if (documentBytes > maxFileSize) doc.destroy(new Error("Export exceeds the 25 MB file limit. Apply narrower filters and retry."));
@@ -1400,59 +1895,110 @@ async function writePdf(db, request, outputPath, onProgress, categoryCounts) {
   doc.on("pageAdded", () => {
     pageNumber += 1;
     drawPdfFooter(doc, pageNumber);
+    if (activeTable) drawRepeatedTableHeader();
   });
   doc.on("error", (error) => stream.destroy(error));
   void tracker.failed.then((error) => doc.destroy(error));
   doc.pipe(stream);
   drawPdfFooter(doc, pageNumber);
-  const ensureSpace = (height) => {
-    if (doc.y + height > doc.page.height - 48) doc.addPage();
+  const generated = new Intl.DateTimeFormat("en-BD", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" }).format(new Date());
+  doc.save().rect(0, 0, doc.page.width, 72).fill("#25211d").restore();
+  const logo = path.join(publicDirectory, "logo.png");
+  if (fs.existsSync(logo)) doc.image(logo, 24, 17, { fit: [38, 38] });
+  doc.font("Helvetica-Bold").fontSize(17).fillColor("#f0e8dc").text("SHAHI CAFE · RESTAURANT REVENUE INSIGHTS", 72, 18, { width: doc.page.width - 100, lineBreak: false });
+  doc.font("Helvetica").fontSize(7.5).fillColor("#c6b8a6")
+    .text(`Generated ${generated} · Asia/Dhaka · ${request.filters.startDate ? `${request.filters.startDate} to ${request.filters.endDate}` : "All available dates"}`, 73, 43, { width: doc.page.width - 100, lineBreak: false });
+  const kpis = dashboardKpis(analytics);
+  const contentWidth = doc.page.width - 48;
+  const cardGap = 5;
+  const cardWidth = (contentWidth - cardGap * (kpis.length - 1)) / kpis.length;
+  kpis.forEach(([label, value, isMoney], index) => {
+    const x = 24 + index * (cardWidth + cardGap);
+    doc.save().roundedRect(x, 80, cardWidth, 43, 4).fill("#f4efe9").restore();
+    doc.font("Helvetica-Bold").fontSize(5.8).fillColor("#75685c").text(label, x + 6, 87, { width: cardWidth - 12, lineBreak: false });
+    const display = isMoney ? formatPdfMoney(value) : Number(value).toLocaleString("en-US");
+    doc.font("Helvetica-Bold").fontSize(cardWidth < 100 ? 8 : 9).fillColor("#493a2d").text(display, x + 6, 100, { width: cardWidth - 12, lineBreak: false });
+  });
+  const panelGap = 5;
+  const panelWidth = (contentWidth - panelGap) / 2;
+  const panelHeight = 65;
+  const panelTop = 131;
+  chartModels.forEach((model, index) => {
+    const column = index % 2;
+    const row = Math.floor(index / 2);
+    const x = 24 + column * (panelWidth + panelGap);
+    const y = panelTop + row * (panelHeight + 4);
+    const panel = chartPanel(doc, x, y, panelWidth, panelHeight, model.title);
+    if (model.kind === "line") drawPdfLineChart(doc, panel, model.data);
+    else if (model.kind === "doughnut") drawPdfDonutChart(doc, panel, model.data);
+    else drawPdfBarChart(doc, panel, model.data, { currency: !["Order status breakdown", "Order type", "Peak hours · Dhaka", "Review rating summary"].includes(model.title) });
+  });
+  doc.addPage();
+
+  const getWidths = (category) => {
+    const available = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+    const weights = category.fields.map(([_key, label]) => Math.max(5, Math.min(20, label.length)));
+    const total = weights.reduce((sum, value) => sum + value, 0);
+    return weights.map((weight) => available * weight / total);
   };
-  doc.font("Helvetica-Bold").fontSize(19).fillColor("#342a22").text("SHAHI CAFE · Data Export");
-  doc.moveDown(0.35);
-  doc.font("Helvetica").fontSize(9).fillColor("#766b5f");
-  doc.text(`Generated: ${new Date().toISOString()} · Dates: Asia/Dhaka`);
-  doc.text(`Range: ${request.filters.startDate ? `${request.filters.startDate} to ${request.filters.endDate}` : "All available records"}`);
-  doc.text(`Categories: ${request.categoryIds.join(", ")}`);
-  doc.moveDown(0.7);
-  doc.font("Helvetica-Bold").fontSize(10).fillColor("#342a22").text("Export summary");
-  const totalCount = categoryCounts.reduce((total, item) => total + item.count, 0);
-  doc.font("Helvetica").fontSize(8).text(`Total records: ${totalCount.toLocaleString("en-BD")}`);
-  doc.moveDown(0.35);
-  doc.font("Helvetica-Bold").fontSize(9).fillColor("#342a22").text("Records by category");
-  const labelWidth = 135;
-  const barWidth = doc.page.width - 76 - labelWidth - 60;
-  const maxCategoryCount = Math.max(1, ...categoryCounts.map((item) => item.count));
-  for (const item of categoryCounts) {
-    ensureSpace(20);
+  const drawTableHeader = (category, continued = false) => {
+    const left = doc.page.margins.left;
     const y = doc.y;
-    const barX = 38 + labelWidth;
-    const filledWidth = item.count ? Math.max(3, (item.count / maxCategoryCount) * barWidth) : 0;
-    doc.font("Helvetica").fontSize(8).fillColor("#75685c").text(item.label, 38, y, { width: labelWidth - 8, lineBreak: false });
-    doc.save().fillColor("#e9dfd2").roundedRect(barX, y + 2, barWidth, 8, 2).fill().restore();
-    if (filledWidth) doc.save().fillColor("#a98457").roundedRect(barX, y + 2, filledWidth, 8, 2).fill().restore();
-    doc.font("Helvetica-Bold").fontSize(8).fillColor("#342a22").text(item.count.toLocaleString("en-BD"), barX + barWidth + 7, y, { width: 52, lineBreak: false });
-    doc.y = y + 18;
-  }
-  doc.moveDown(0.4);
+    const height = 22;
+    doc.save().rect(left, y, tableWidths.reduce((sum, value) => sum + value, 0), height).fill("#493a2d").restore();
+    let x = left;
+    category.fields.forEach(([_key, label], index) => {
+      doc.font("Helvetica-Bold").fontSize(6.5).fillColor("#ffffff").text(continued && index === 0 ? `${label} · continued` : label, x + 4, y + 5, { width: tableWidths[index] - 8, height: height - 8, ellipsis: true });
+      x += tableWidths[index];
+    });
+    doc.y = y + height;
+  };
   for (const categoryId of request.categoryIds) {
     const category = categoryById.get(categoryId);
-    ensureSpace(45);
-    doc.moveDown(0.7);
-    doc.font("Helvetica-Bold").fontSize(12).fillColor("#5b4636").text(category.label);
-    doc.font("Helvetica").fontSize(8).fillColor("#75685c").text(category.description);
-    doc.moveDown(0.25);
-    for await (const row of categoryRows(db, categoryId, request.filters, request.selectionMode, request.selectedIds[categoryId], onProgress)) {
-      const values = category.fields.map(([key, label]) => `${label}: ${row[key] === null || row[key] === undefined ? "—" : String(row[key])}`);
-      const block = values.join("  ·  ");
-      const height = Math.max(26, doc.heightOfString(block, { width: doc.page.width - 92 }) + 13);
-      ensureSpace(height);
-      const y = doc.y;
-      doc.save().fillColor("#f5f0e9").roundedRect(38, y, doc.page.width - 76, height, 3).fill().restore();
-      doc.font("Helvetica").fontSize(7.5).fillColor("#342a22").text(block, 46, y + 6, { width: doc.page.width - 92, lineGap: 2 });
-      doc.y = y + height + 3;
+    const categoryCount = categoryCounts.find((entry) => entry.id === categoryId)?.count || 0;
+    activeTable = category;
+    tableWidths = getWidths(category);
+    drawRepeatedTableHeader = () => {
+      doc.y = doc.page.margins.top;
+      doc.font("Helvetica-Bold").fontSize(9).fillColor("#493a2d").text(`${activeTable.label} · continued`, doc.page.margins.left, doc.y, { lineBreak: false });
+      doc.y += 14;
+      drawTableHeader(activeTable, true);
+    };
+    if (doc.y + 56 > doc.page.height - doc.page.margins.bottom) doc.addPage();
+    doc.moveDown(0.5);
+    doc.font("Helvetica-Bold").fontSize(12).fillColor("#493a2d").text(category.label, doc.page.margins.left, doc.y);
+    doc.moveDown(0.2);
+    doc.font("Helvetica").fontSize(7).fillColor("#75685c").text(category.description, doc.page.margins.left, doc.y);
+    doc.moveDown(0.45);
+    if (!categoryCount) {
+      doc.font("Helvetica").fontSize(8).fillColor("#75685c").text("No data in this range.", doc.page.margins.left, doc.y);
+      doc.moveDown(1);
+      activeTable = null;
+      continue;
     }
+    drawTableHeader(category);
+    let rowIndex = 0;
+    for await (const row of categoryRows(db, categoryId, request.filters, request.selectionMode, request.selectedIds[categoryId], onProgress)) {
+      const values = category.fields.map(([key]) => pdfCellValue(key, row[key]));
+      doc.font("Helvetica").fontSize(6);
+      const cellHeights = values.map((value, index) => doc.heightOfString(value, { width: tableWidths[index] - 8, lineGap: 1 }));
+      const rowHeight = Math.max(19, ...cellHeights.map((height) => height + 7));
+      if (doc.y + rowHeight > doc.page.height - doc.page.margins.bottom - 5) doc.addPage();
+      const y = doc.y;
+      if (rowIndex % 2 === 1) doc.save().rect(doc.page.margins.left, y, tableWidths.reduce((sum, value) => sum + value, 0), rowHeight).fill("#f7f3ed").restore();
+      let x = doc.page.margins.left;
+      values.forEach((value, index) => {
+        doc.font("Helvetica").fontSize(6).fillColor("#342a22").text(value, x + 4, y + 4, { width: tableWidths[index] - 8, height: rowHeight - 6, ellipsis: true });
+        doc.save().strokeColor("#e8e1d8").lineWidth(0.3).moveTo(x, y + rowHeight).lineTo(x + tableWidths[index], y + rowHeight).stroke().restore();
+        x += tableWidths[index];
+      });
+      doc.y = y + rowHeight;
+      rowIndex += 1;
+    }
+    doc.moveDown(0.8);
+    activeTable = null;
   }
+  drawRepeatedTableHeader = () => {};
   const finished = finishWritable(stream, tracker, false);
   doc.end();
   await finished;

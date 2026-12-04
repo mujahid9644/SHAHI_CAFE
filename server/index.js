@@ -12,6 +12,16 @@ import { waitUntil } from "@vercel/functions";
 import { createPostgresDatabase, initializePostgresDatabase } from "./postgres.js";
 import { getAdminPasswordHash, updateAdminPassword } from "./admin-credentials.js";
 import { deleteInactiveExportHistory } from "./export-history.js";
+import { issueManualBillOrder, saveBillRecord } from "./bill-records.js";
+import {
+  calculateBillPaymentAmount,
+  calculateBillTotals,
+  createBillPdf,
+  defaultBillSettings,
+  normalizeBillItems,
+  normalizeBillOverrides,
+  normalizeBillSettings,
+} from "./bills.js";
 import {
   countExportRows,
   createExportFile,
@@ -584,6 +594,43 @@ db.prepare("INSERT OR IGNORE INTO finance_metadata (metadata_key,value) VALUES (
 db.prepare("INSERT OR IGNORE INTO website_settings (id,settings) VALUES (1,?)").run(JSON.stringify(defaultSiteSettings));
 db.exec("CREATE INDEX IF NOT EXISTS idx_customer_reviews_status_item ON customer_reviews(status,menu_item_id,created_at)");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_reviews_order_item ON customer_reviews(order_id,menu_item_id) WHERE order_id!=''");
+}
+await db.exec(`CREATE TABLE IF NOT EXISTS bill_settings (
+id INTEGER PRIMARY KEY CHECK(id = 1),
+settings TEXT NOT NULL,
+updated_at TEXT NOT NULL
+)`);
+await db.exec(`CREATE TABLE IF NOT EXISTS bill_records (
+id TEXT PRIMARY KEY,
+bill_number TEXT NOT NULL UNIQUE,
+mode TEXT NOT NULL CHECK(mode IN ('order','manual')),
+order_id TEXT,
+customer_name TEXT NOT NULL DEFAULT '',
+table_number TEXT NOT NULL DEFAULT '',
+total INTEGER NOT NULL CHECK(total >= 0),
+payment_status TEXT NOT NULL,
+bill_data TEXT NOT NULL,
+created_at TEXT NOT NULL,
+updated_at TEXT NOT NULL
+)`);
+await db.exec("CREATE INDEX IF NOT EXISTS idx_bill_records_updated ON bill_records(updated_at)");
+await db.exec("CREATE INDEX IF NOT EXISTS idx_bill_records_order ON bill_records(order_id)");
+const initialSiteSettings = await db.prepare("SELECT settings FROM website_settings WHERE id=1").get();
+const initialBillSettings = defaultBillSettings(JSON.parse(initialSiteSettings?.settings || "{}"));
+await db.prepare("INSERT OR IGNORE INTO bill_settings (id,settings,updated_at) VALUES (1,?,?)")
+.run(JSON.stringify(initialBillSettings), databaseTimestamp());
+const receiptDefaultMigration = await db.prepare("SELECT value FROM finance_metadata WHERE metadata_key='bill_receipt_default_v1'").get();
+if (!receiptDefaultMigration) {
+  const saved = await db.prepare("SELECT settings FROM bill_settings WHERE id=1").get();
+  const savedSettings = JSON.parse(saved?.settings || "{}");
+  const legacyDefaults = { ...initialBillSettings, paperSize: "A4" };
+  const unchangedDefaults = Object.keys(legacyDefaults).every((key) => JSON.stringify(savedSettings[key]) === JSON.stringify(legacyDefaults[key]));
+  if (unchangedDefaults) {
+    savedSettings.paperSize = "80mm";
+    await db.prepare("UPDATE bill_settings SET settings=?,updated_at=? WHERE id=1")
+      .run(JSON.stringify(savedSettings), databaseTimestamp());
+  }
+  await db.prepare("INSERT OR IGNORE INTO finance_metadata (metadata_key,value) VALUES ('bill_receipt_default_v1','complete')").run();
 }
 
 app.disable("x-powered-by");
@@ -1796,7 +1843,8 @@ app.get("/api/admin/finance", requireAdmin, async (req, res) => {
 
   const summarize = async (from, to) => {
     const refundCoverage = from > trackingStartDate;
-    const [sales, expenses, costs, refunds, paymentMethods, salesTrend, expenseTrend, costTrend, refundTrend] = await Promise.all([
+    const [sales, expenses, costs, refunds, paymentMethods, salesTrend, expenseTrend, costTrend, refundTrend,
+      categoryRevenue, topItems, statusBreakdown, orderTypes, peakHours, couponUsage, tableSales, reviewRatings] = await Promise.all([
       db.prepare(`
         SELECT COALESCE(SUM(subtotal),0) AS grossSales, COALESCE(SUM(discount),0) AS discounts, COUNT(*) AS totalOrders
         FROM orders
@@ -1835,7 +1883,9 @@ app.get("/api/admin/finance", requireAdmin, async (req, res) => {
         GROUP BY date(created_at,'+6 hours') ORDER BY day
       `).all(from, to),
       db.prepare(`
-        SELECT date AS day, SUM(amount) AS expenses FROM expenses
+        SELECT date AS day, SUM(amount) AS expenses,
+          SUM(CASE WHEN category!='Ingredients' THEN amount ELSE 0 END) AS operatingExpenses
+        FROM expenses
         WHERE date BETWEEN ? AND ? GROUP BY date ORDER BY date
       `).all(from, to),
       db.prepare(`
@@ -1851,6 +1901,46 @@ app.get("/api/admin/finance", requireAdmin, async (req, res) => {
         WHERE t.transaction_type='refund' AND o.status='Completed' AND date(t.created_at,'+6 hours') BETWEEN ? AND ?
         GROUP BY date(t.created_at,'+6 hours') ORDER BY day
       `).all(from, to),
+      db.prepare(`
+        SELECT COALESCE(m.category,'Uncategorized') AS category, SUM(oi.unit_price * oi.quantity) AS amount
+        FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN menu_items m ON m.id=oi.item_id
+        WHERE o.status='Completed' AND date(o.created_at,'+6 hours') BETWEEN ? AND ?
+        GROUP BY COALESCE(m.category,'Uncategorized') ORDER BY amount DESC
+      `).all(from, to),
+      db.prepare(`
+        SELECT oi.item_name AS name, SUM(oi.quantity) AS quantity, SUM(oi.unit_price * oi.quantity) AS amount
+        FROM order_items oi JOIN orders o ON o.id=oi.order_id
+        WHERE o.status='Completed' AND date(o.created_at,'+6 hours') BETWEEN ? AND ?
+        GROUP BY oi.item_name ORDER BY quantity DESC,amount DESC LIMIT 10
+      `).all(from, to),
+      db.prepare(`
+        SELECT status,COUNT(*) AS count FROM orders
+        WHERE date(created_at,'+6 hours') BETWEEN ? AND ? GROUP BY status ORDER BY count DESC
+      `).all(from, to),
+      db.prepare(`
+        SELECT order_type AS orderType,COUNT(*) AS count FROM orders
+        WHERE date(created_at,'+6 hours') BETWEEN ? AND ? GROUP BY order_type ORDER BY count DESC
+      `).all(from, to),
+      db.prepare(`
+        SELECT (CAST(SUBSTR(created_at,12,2) AS INTEGER) + 6) % 24 AS hour,COUNT(*) AS count
+        FROM orders WHERE date(created_at,'+6 hours') BETWEEN ? AND ?
+        GROUP BY (CAST(SUBSTR(created_at,12,2) AS INTEGER) + 6) % 24 ORDER BY hour
+      `).all(from, to),
+      db.prepare(`
+        SELECT coupon_code AS code,COUNT(*) AS count,SUM(discount) AS discount FROM orders
+        WHERE status='Completed' AND coupon_code!='' AND date(created_at,'+6 hours') BETWEEN ? AND ?
+        GROUP BY coupon_code ORDER BY count DESC
+      `).all(from, to),
+      db.prepare(`
+        SELECT table_number AS tableNumber,SUM(total) AS amount,COUNT(*) AS count FROM orders
+        WHERE status='Completed' AND date(created_at,'+6 hours') BETWEEN ? AND ?
+        GROUP BY table_number ORDER BY amount DESC
+      `).all(from, to),
+      db.prepare(`
+        SELECT rating,COUNT(*) AS count FROM customer_reviews
+        WHERE is_demo=0 AND status='approved' AND date(created_at,'+6 hours') BETWEEN ? AND ?
+        GROUP BY rating ORDER BY rating
+      `).all(from, to),
     ]);
     const refundAmount = refundCoverage ? refunds.refunds : null;
     const netRevenue = refundAmount === null ? null : sales.grossSales - sales.discounts - refundAmount;
@@ -1862,6 +1952,7 @@ app.get("/api/admin/finance", requireAdmin, async (req, res) => {
     const dayKey = (value) => value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
     const dailySales = new Map(salesTrend.map((point) => [dayKey(point.day), point]));
     const dailyExpenses = new Map(expenseTrend.map((point) => [dayKey(point.day), point.expenses]));
+    const dailyOperatingExpenses = new Map(expenseTrend.map((point) => [dayKey(point.day), point.operatingExpenses]));
     const dailyCosts = new Map(costTrend.map((point) => [dayKey(point.day), point]));
     const dailyRefunds = new Map(refundTrend.map((point) => [dayKey(point.day), point.refunds]));
     const trend = [];
@@ -1873,12 +1964,19 @@ app.get("/api/admin/finance", requireAdmin, async (req, res) => {
       const discounts = salesPoint?.discounts || 0;
       const refundsForDay = refundCoverage ? dailyRefunds.get(day) || 0 : null;
       const cogsForDay = costPoint?.missingCostItems ? null : costPoint?.cogs || 0;
+      const netRevenueForDay = refundsForDay === null ? null : grossSales - discounts - refundsForDay;
+      const grossProfitForDay = netRevenueForDay === null || cogsForDay === null ? null : netRevenueForDay - cogsForDay;
+      const netProfitForDay = grossProfitForDay === null ? null : grossProfitForDay - (dailyOperatingExpenses.get(day) || 0);
       trend.push({
         day,
         grossSales,
-        netRevenue: refundsForDay === null ? null : grossSales - discounts - refundsForDay,
+        netRevenue: netRevenueForDay,
         expenses: dailyExpenses.get(day) || 0,
+        operatingExpenses: dailyOperatingExpenses.get(day) || 0,
         cogs: cogsForDay,
+        grossProfit: grossProfitForDay,
+        netProfit: netProfitForDay,
+        profitMargin: netProfitForDay === null || !netRevenueForDay ? null : (netProfitForDay / netRevenueForDay) * 100,
       });
     }
     return {
@@ -1898,6 +1996,14 @@ app.get("/api/admin/finance", requireAdmin, async (req, res) => {
       },
       trend,
       paymentMethods: refundCoverage ? paymentMethods : null,
+      categoryRevenue,
+      topItems,
+      statusBreakdown,
+      orderTypes,
+      peakHours,
+      couponUsage,
+      tableSales,
+      reviewRatings,
       missingCostItems: costs.missingCostItems,
     };
   };
@@ -1916,6 +2022,14 @@ app.get("/api/admin/finance", requireAdmin, async (req, res) => {
     trend: current.trend,
     previousTrend: previous.trend,
     paymentMethods: current.paymentMethods,
+    categoryRevenue: current.categoryRevenue,
+    topItems: current.topItems,
+    statusBreakdown: current.statusBreakdown,
+    orderTypes: current.orderTypes,
+    peakHours: current.peakHours,
+    couponUsage: current.couponUsage,
+    tableSales: current.tableSales,
+    reviewRatings: current.reviewRatings,
     costCoverage: { complete: current.missingCostItems === 0, missingItems: current.missingCostItems },
   });
 });
@@ -1924,6 +2038,7 @@ app.get("/api/admin/finance/orders", requireAdmin, async (req, res) => {
   const searchLike = `%${search}%`;
   const orders = await db.prepare(`
     SELECT o.id, o.table_number AS tableNumber, o.order_type AS orderType, o.created_at AS createdAt, o.total, o.status,
+      o.subtotal, o.discount, o.coupon_code AS couponCode, o.customer_name AS customerName, o.customer_phone AS customerPhone,
       COALESCE((
         SELECT SUM(CASE WHEN t.transaction_type='payment' THEN t.amount WHEN t.transaction_type='refund' THEN -t.amount ELSE 0 END)
         FROM payment_transactions t
@@ -1933,10 +2048,380 @@ app.get("/api/admin/finance/orders", requireAdmin, async (req, res) => {
           ))
       ),0) AS paidBalance
     FROM orders o
-    WHERE (?='' OR o.id LIKE ? OR o.table_number LIKE ?)
+    WHERE (?='' OR o.id LIKE ? OR o.table_number LIKE ? OR o.customer_name LIKE ? OR o.customer_phone LIKE ?)
     ORDER BY o.created_at DESC LIMIT 50
-  `).all(search, searchLike, searchLike);
+  `).all(search, searchLike, searchLike, searchLike, searchLike);
   res.json(orders);
+});
+app.get("/api/admin/finance/bill-settings", requireAdmin, async (_req, res) => {
+  const [stored, site] = await Promise.all([
+    db.prepare("SELECT settings FROM bill_settings WHERE id=1").get(),
+    db.prepare("SELECT settings FROM website_settings WHERE id=1").get(),
+  ]);
+  const fallback = defaultBillSettings(JSON.parse(site?.settings || "{}"));
+  res.json(normalizeBillSettings(JSON.parse(stored?.settings || JSON.stringify(fallback)), fallback));
+});
+app.put("/api/admin/finance/bill-settings", requireAdmin, async (req, res) => {
+  const site = await db.prepare("SELECT settings FROM website_settings WHERE id=1").get();
+  const fallback = defaultBillSettings(JSON.parse(site?.settings || "{}"));
+  const settings = normalizeBillSettings(req.body, fallback);
+  await db.prepare("UPDATE bill_settings SET settings=?,updated_at=? WHERE id=1")
+    .run(JSON.stringify(settings), databaseTimestamp());
+  res.json(settings);
+});
+const loadBillOrder = async (orderId) => {
+  if (!/^SC-[A-F0-9]{32}$/.test(orderId)) return null;
+  const order = await db.prepare(`
+    SELECT id,table_number AS tableNumber,order_type AS orderType,customer_name AS customerName,
+      customer_phone AS customerPhone,created_at AS createdAt,subtotal,discount,coupon_code AS couponCode,total,status
+    FROM orders WHERE id=?
+  `).get(orderId);
+  if (!order) return null;
+  const [items, transactions] = await Promise.all([
+    db.prepare("SELECT item_name AS name,quantity,unit_price AS unitPrice FROM order_items WHERE order_id=? ORDER BY id").all(orderId),
+    db.prepare(`
+      SELECT id,transaction_type AS transactionType,payment_method AS paymentMethod,amount,
+        reference_transaction_id AS referenceTransactionId
+      FROM payment_transactions WHERE order_id=? ORDER BY created_at,id
+    `).all(orderId),
+  ]);
+  const voidedPayments = new Set(transactions.filter((entry) => entry.transactionType === "void").map((entry) => entry.referenceTransactionId));
+  const payments = transactions.filter((entry) => entry.transactionType === "payment" && !voidedPayments.has(entry.id));
+  const refunds = transactions.filter((entry) => entry.transactionType === "refund");
+  const paidBalance = payments.reduce((sum, entry) => sum + Number(entry.amount), 0)
+    - refunds.reduce((sum, entry) => sum + Number(entry.amount), 0);
+  return {
+    ...order,
+    subtotal: Number(order.subtotal),
+    discount: Number(order.discount),
+    total: Number(order.total),
+    items: items.map((item) => ({ ...item, quantity: Number(item.quantity), unitPrice: Number(item.unitPrice) })),
+    paidBalance,
+    paymentMethods: [...new Set([...payments, ...refunds].map((entry) => entry.paymentMethod).filter(Boolean))],
+  };
+};
+const createBillSnapshot = async (body) => {
+  if (!["order", "manual"].includes(body.mode)) {
+    const error = new Error("Choose an order or a manual bill.");
+    error.status = 400;
+    throw error;
+  }
+  const [stored, site] = await Promise.all([
+    db.prepare("SELECT settings FROM bill_settings WHERE id=1").get(),
+    db.prepare("SELECT settings FROM website_settings WHERE id=1").get(),
+  ]);
+  const fallback = defaultBillSettings(JSON.parse(site?.settings || "{}"));
+  const settings = normalizeBillSettings(JSON.parse(stored?.settings || JSON.stringify(fallback)), fallback);
+  let order;
+  let billNumber;
+  let mode = body.mode;
+  if (mode === "order") {
+    if (typeof body.orderId !== "string" || !/^SC-[A-F0-9]{32}$/.test(body.orderId)) {
+      const error = new Error("Choose a valid order.");
+      error.status = 400;
+      throw error;
+    }
+    order = await loadBillOrder(body.orderId);
+    if (!order) {
+      const error = new Error("Order not found.");
+      error.status = 404;
+      throw error;
+    }
+    const additions = normalizeBillItems(body.items, { allowEmpty: true });
+    order.items = [...order.items, ...additions.items];
+    order.subtotal += additions.subtotal;
+    if (order.subtotal > 1000000000) {
+      const error = new Error("Bill item total is too large.");
+      error.status = 400;
+      throw error;
+    }
+    billNumber = `${settings.billNumberPrefix}${String(order.id).replace(/[^A-Za-z0-9]/g, "").slice(-8).toUpperCase()}`;
+  } else {
+    const normalized = normalizeBillItems(body.items);
+    if (typeof body.draftToken !== "string" || !/^[A-F0-9]{8}$/.test(body.draftToken)) {
+      const error = new Error("Start a new manual bill and try again.");
+      error.status = 400;
+      throw error;
+    }
+    const customerName = body.customerName ?? "";
+    const customerPhone = body.customerPhone ?? "";
+    const tableNumber = body.tableNumber ?? "";
+    const paymentMethod = body.paymentMethod ?? "cash";
+    if (typeof customerName !== "string" || customerName.trim().length > 120
+      || typeof customerPhone !== "string" || customerPhone.trim().length > 40
+      || typeof tableNumber !== "string" || tableNumber.trim().length > 20
+      || !["cash", "card", "mobile_wallet", "bank_transfer", "other"].includes(paymentMethod)
+      || typeof body.isPaid !== "boolean") {
+      const error = new Error("Check the manual bill customer and payment details.");
+      error.status = 400;
+      throw error;
+    }
+    order = {
+      id: `MANUAL-${body.draftToken}`,
+      orderType: "manual",
+      tableNumber: tableNumber.trim(),
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      createdAt: typeof body.createdAt === "string" && Number.isFinite(Date.parse(body.createdAt))
+        ? body.createdAt : new Date().toISOString(),
+      subtotal: normalized.subtotal,
+      discount: 0,
+      couponCode: "",
+      total: normalized.subtotal,
+      status: body.isPaid ? "Completed" : "Unpaid",
+      items: normalized.items,
+      paidBalance: 0,
+      paymentMethods: [paymentMethod],
+    };
+    billNumber = `${settings.billNumberPrefix}${body.draftToken}`;
+  }
+  const overrides = normalizeBillOverrides({
+    discount: body.discount,
+    customerName: body.customerName ?? order.customerName,
+    note: body.note ?? "",
+  }, order.subtotal);
+  if (mode === "manual" && overrides.discount === undefined) overrides.discount = 0;
+  const totals = calculateBillTotals(order, settings, overrides);
+  if (mode === "manual" && body.isPaid) order.paidBalance = totals.total;
+  return {
+    mode,
+    orderId: mode === "order" ? order.id : null,
+    order,
+    settings,
+    overrides,
+    billNumber,
+    includeQr: body.includeQr === true,
+    total: totals.total,
+    paymentStatus: order.paidBalance >= totals.total ? "paid" : order.paidBalance > 0 ? "partially_paid" : "unpaid",
+    createdAt: order.createdAt,
+  };
+};
+app.get("/api/admin/finance/bill-records", requireAdmin, async (req, res) => {
+  const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 100) : "";
+  const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 50));
+  const pattern = `%${search}%`;
+  const rows = await db.prepare(`
+    SELECT id,bill_number AS billNumber,mode,order_id AS orderId,customer_name AS customerName,
+      table_number AS tableNumber,total,payment_status AS paymentStatus,created_at AS createdAt,updated_at AS updatedAt
+    FROM bill_records
+    WHERE ?='' OR bill_number LIKE ? OR customer_name LIKE ? OR table_number LIKE ? OR order_id LIKE ?
+    ORDER BY updated_at DESC,id DESC LIMIT ?
+  `).all(search, pattern, pattern, pattern, pattern, limit);
+  res.json(rows);
+});
+app.get("/api/admin/finance/bill-records/:id.pdf", requireAdmin, async (req, res, next) => {
+  try {
+    const record = await db.prepare("SELECT bill_data AS billData FROM bill_records WHERE id=?").get(req.params.id);
+    if (!record) return res.status(404).json({ error: "Saved bill not found." });
+    const snapshot = JSON.parse(record.billData);
+    const { buffer } = await createBillPdf(snapshot.order, snapshot.settings, snapshot.overrides, {
+      includeQr: snapshot.includeQr,
+      billNumber: snapshot.billNumber,
+    });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${snapshot.billNumber.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf"`);
+    res.send(buffer);
+  } catch (error) {
+    next(error);
+  }
+});
+app.get("/api/admin/finance/bill-records/:id", requireAdmin, async (req, res) => {
+  const record = await db.prepare("SELECT bill_data AS billData FROM bill_records WHERE id=?").get(req.params.id);
+  if (!record) return res.status(404).json({ error: "Saved bill not found." });
+  res.json(JSON.parse(record.billData));
+});
+app.post("/api/admin/finance/bill-records", requireAdmin, async (req, res, next) => {
+  try {
+    const snapshot = await createBillSnapshot(req.body || {});
+    const record = await issueManualBillOrder(db, snapshot, databaseTimestamp(), adminEmail, isVercel);
+    res.status(201).json(record);
+  } catch (error) {
+    next(error);
+  }
+});
+app.get("/api/admin/finance/orders/:id/bill", requireAdmin, async (req, res) => {
+  const order = await loadBillOrder(req.params.id);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  const [stored, site] = await Promise.all([
+    db.prepare("SELECT settings FROM bill_settings WHERE id=1").get(),
+    db.prepare("SELECT settings FROM website_settings WHERE id=1").get(),
+  ]);
+  const fallback = defaultBillSettings(JSON.parse(site?.settings || "{}"));
+  const settings = normalizeBillSettings(JSON.parse(stored?.settings || JSON.stringify(fallback)), fallback);
+  const totals = calculateBillTotals(order, settings);
+  res.json({
+    order,
+    settings,
+    billNumber: `${settings.billNumberPrefix}${String(order.id).replace(/[^A-Za-z0-9]/g, "").slice(-8).toUpperCase()}`,
+    totals,
+    paymentStatus: order.paidBalance >= totals.total ? "Paid" : order.paidBalance > 0 ? "Partially paid" : "Unpaid",
+  });
+});
+app.get("/api/admin/finance/orders/:id/bill.pdf", requireAdmin, async (req, res, next) => {
+  try {
+    const order = await loadBillOrder(req.params.id);
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    const [stored, site] = await Promise.all([
+      db.prepare("SELECT settings FROM bill_settings WHERE id=1").get(),
+      db.prepare("SELECT settings FROM website_settings WHERE id=1").get(),
+    ]);
+    const fallback = defaultBillSettings(JSON.parse(site?.settings || "{}"));
+    const settings = normalizeBillSettings(JSON.parse(stored?.settings || JSON.stringify(fallback)), fallback);
+    const overrides = normalizeBillOverrides({
+      ...(req.query.discount === undefined ? {} : { discount: req.query.discount }),
+      ...(req.query.customerName === undefined ? {} : { customerName: req.query.customerName }),
+      ...(req.query.note === undefined ? {} : { note: req.query.note }),
+    }, order.subtotal);
+    const includeQr = req.query.includeQr === "true";
+    const billNumber = `${settings.billNumberPrefix}${String(order.id).replace(/[^A-Za-z0-9]/g, "").slice(-8).toUpperCase()}`;
+    const totals = calculateBillTotals(order, settings, overrides);
+    const snapshot = {
+      mode: "order",
+      orderId: order.id,
+      order,
+      settings,
+      overrides,
+      billNumber,
+      includeQr,
+      total: totals.total,
+      paymentStatus: order.paidBalance >= totals.total ? "paid" : order.paidBalance > 0 ? "partially_paid" : "unpaid",
+      createdAt: order.createdAt,
+    };
+    const { buffer } = await createBillPdf(order, settings, overrides, { includeQr, billNumber });
+    await saveBillRecord(db, snapshot, databaseTimestamp());
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${billNumber.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf"`);
+    res.send(buffer);
+  } catch (error) {
+    next(error);
+  }
+});
+app.post("/api/admin/finance/bill-preview.pdf", requireAdmin, async (req, res, next) => {
+  try {
+    const snapshot = await createBillSnapshot(req.body || {});
+    const record = await issueManualBillOrder(db, snapshot, databaseTimestamp(), adminEmail, isVercel);
+    if (snapshot.mode === "manual" && record.orderId) {
+      snapshot.orderId = record.orderId;
+      snapshot.order.id = record.orderId;
+      snapshot.order.createdAt = record.createdAt;
+    }
+    const { buffer } = await createBillPdf(snapshot.order, snapshot.settings, snapshot.overrides, {
+      includeQr: snapshot.includeQr,
+      billNumber: snapshot.billNumber,
+    });
+    if (snapshot.mode === "manual" && record.orderId) {
+      res.setHeader("X-Order-Id", record.orderId);
+      res.setHeader("X-Order-Created-At", record.createdAt);
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${snapshot.billNumber.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf"`);
+    res.send(buffer);
+  } catch (error) {
+    next(error);
+  }
+});
+app.post("/api/admin/finance/bill-payments", requireAdmin, async (req, res) => {
+  const { orderId, items, discount, paymentMethod, paymentStatus, idempotencyKey } = req.body || {};
+  const paymentMethods = ["cash", "card", "mobile_wallet", "bank_transfer", "other"];
+  if (typeof orderId !== "string" || !/^SC-[A-F0-9]{32}$/.test(orderId)
+    || !paymentMethods.includes(paymentMethod)
+    || paymentStatus !== "paid"
+    || typeof idempotencyKey !== "string"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+    return res.status(400).json({ error: "Choose an order and valid payment details." });
+  }
+  const order = await loadBillOrder(orderId);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  const additions = normalizeBillItems(items, { allowEmpty: true });
+  order.subtotal += additions.subtotal;
+  if (order.subtotal > 1000000000) return res.status(400).json({ error: "Bill item total is too large." });
+  const overrides = normalizeBillOverrides({ discount }, order.subtotal);
+  const [stored, site] = await Promise.all([
+    db.prepare("SELECT settings FROM bill_settings WHERE id=1").get(),
+    db.prepare("SELECT settings FROM website_settings WHERE id=1").get(),
+  ]);
+  const fallback = defaultBillSettings(JSON.parse(site?.settings || "{}"));
+  const settings = normalizeBillSettings(JSON.parse(stored?.settings || JSON.stringify(fallback)), fallback);
+  const billTotal = calculateBillTotals(order, settings, overrides).total;
+  const reference = `Bill ${settings.billNumberPrefix}${String(orderId).replace(/[^A-Za-z0-9]/g, "").slice(-8).toUpperCase()}`;
+  const selectBalance = `
+    SELECT COALESCE(SUM(CASE WHEN t.transaction_type='payment' THEN t.amount WHEN t.transaction_type='refund' THEN -t.amount ELSE 0 END),0) AS balance
+    FROM payment_transactions t
+    WHERE t.order_id=? AND (t.transaction_type!='payment' OR NOT EXISTS (
+      SELECT 1 FROM payment_transactions v WHERE v.transaction_type='void' AND v.reference_transaction_id=t.id
+    ))
+  `;
+  const selectExisting = "SELECT id,order_id AS orderId,transaction_type AS transactionType,payment_method AS paymentMethod,amount,reference FROM payment_transactions WHERE idempotency_key=?";
+  const selectOrder = `SELECT id,status FROM orders WHERE id=?${isVercel ? " FOR UPDATE" : ""}`;
+  const paymentOutcome = (existing, currentOrder, balance) => {
+    if (existing) {
+      if (existing.orderId !== orderId || existing.transactionType !== "payment" || existing.paymentMethod !== paymentMethod || existing.reference !== reference) {
+        return { status: 409, error: "This payment request key was already used for different details." };
+      }
+      return { status: 200, transaction: existing, paidBalance: balance };
+    }
+    const amount = calculateBillPaymentAmount(billTotal, balance);
+    if (amount === 0) return { status: 200, recorded: false, amount: 0, paidBalance: balance };
+    if (!currentOrder) return { status: 404, error: "Order not found." };
+    if (currentOrder.status === "Cancelled") return { status: 409, error: "Cancelled orders cannot receive payments." };
+    if (amount < 1 || amount > 1000000000) return { status: 400, error: "Bill balance is outside the supported payment range." };
+    return {
+      status: 201,
+      transaction: {
+        id: randomUUID(),
+        orderId,
+        paymentMethod,
+        amount,
+        reference,
+        idempotencyKey,
+        recordedBy: adminEmail,
+      },
+      paidBalance: balance + amount,
+    };
+  };
+  const insertPayment = (tx, transaction) => tx.prepare(`
+    INSERT INTO payment_transactions
+      (id,order_id,transaction_type,payment_method,amount,reference,idempotency_key,reference_transaction_id,recorded_by)
+    VALUES (?,?,'payment',?,?,?, ?,NULL,?)
+  `).run(
+    transaction.id, transaction.orderId, transaction.paymentMethod,
+    transaction.amount, transaction.reference, transaction.idempotencyKey, transaction.recordedBy,
+  );
+  let result;
+  try {
+    if (isVercel) {
+      result = await db.transaction(async (tx) => {
+        const existing = await tx.prepare(selectExisting).get(idempotencyKey);
+        const currentOrder = await tx.prepare(selectOrder).get(orderId);
+        if (!currentOrder) return { status: 404, error: "Order not found." };
+        const balance = await tx.prepare(selectBalance).get(orderId);
+        const outcome = paymentOutcome(existing, currentOrder, Number(balance.balance));
+        if (outcome.status !== 201) return outcome;
+        await insertPayment(tx, outcome.transaction);
+        return outcome;
+      })();
+    } else {
+      result = db.transaction(() => {
+        const existing = db.prepare(selectExisting).get(idempotencyKey);
+        const currentOrder = db.prepare(selectOrder).get(orderId);
+        if (!currentOrder) return { status: 404, error: "Order not found." };
+        const balance = db.prepare(selectBalance).get(orderId);
+        const outcome = paymentOutcome(existing, currentOrder, Number(balance.balance));
+        if (outcome.status !== 201) return outcome;
+        insertPayment(db, outcome.transaction);
+        return outcome;
+      })();
+    }
+  } catch (error) {
+    if (["SQLITE_CONSTRAINT_UNIQUE", "23505"].includes(error.code)) return res.status(409).json({ error: "This bill payment has already been recorded." });
+    throw error;
+  }
+  if (result.status >= 400) return res.status(result.status).json({ error: result.error });
+  res.status(result.status).json({
+    recorded: result.status === 201,
+    amount: result.status === 201 ? Number(result.transaction.amount) : 0,
+    paidBalance: Number(result.paidBalance),
+  });
 });
 app.get("/api/admin/finance/transactions", requireAdmin, async (req, res) => {
   const orderId = typeof req.query.orderId === "string" ? req.query.orderId.trim() : "";

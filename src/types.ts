@@ -116,6 +116,14 @@ export type FinanceReport = {
   trend: FinanceTrendPoint[];
   previousTrend: FinanceTrendPoint[];
   paymentMethods: { method: string; amount: number }[] | null;
+  categoryRevenue: { category: string; amount: number }[];
+  topItems: { name: string; quantity: number; amount: number }[];
+  statusBreakdown: { status: string; count: number }[];
+  orderTypes: { orderType: "dine_in" | "online"; count: number }[];
+  peakHours: { hour: number; count: number }[];
+  couponUsage: { code: string; count: number; discount: number }[];
+  tableSales: { tableNumber: string; amount: number; count: number }[];
+  reviewRatings: { rating: number; count: number }[];
   costCoverage: { complete: boolean; missingItems: number };
 };
 
@@ -139,7 +147,11 @@ export type FinanceTrendPoint = {
   grossSales: number;
   netRevenue: number | null;
   expenses: number;
+  operatingExpenses: number;
   cogs: number | null;
+  grossProfit: number | null;
+  netProfit: number | null;
+  profitMargin: number | null;
 };
 
 export type FinanceOrder = {
@@ -150,6 +162,11 @@ export type FinanceOrder = {
   total: number;
   status: string;
   paidBalance: number;
+  customerName?: string;
+  customerPhone?: string;
+  subtotal?: number;
+  discount?: number;
+  couponCode?: string;
 };
 
 export type PaymentTransaction = {

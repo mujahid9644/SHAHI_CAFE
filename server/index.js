@@ -193,9 +193,6 @@ const saveUploadedImage = async (file) => {
 };
 if (isVercel) {
   await initializePostgresDatabase(db, sessionSecret);
-  await db.prepare(`INSERT INTO order_message_reads (order_id,last_read_message_id)
-    SELECT order_id,MAX(id) FROM order_messages GROUP BY order_id
-    ON CONFLICT (order_id) DO NOTHING`).run();
 } else {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");

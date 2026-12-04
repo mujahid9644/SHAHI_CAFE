@@ -192,7 +192,7 @@ Do not use localhost as the production site URL. Until a real domain is configur
 
 For local development, the server creates `server/shahi.sqlite`, initializes the schema, and inserts the starter menu, tables, offers, and one-time demo reviews. No separate database command is required.
 
-On Vercel, the API initializes its PostgreSQL schema and seeds initial data on first startup. Configure a Supabase **transaction pooler** connection string (port `6543`) as `DATABASE_URL`. Create a **public** Storage bucket named `shahi-uploads` (or use the value configured by `SUPABASE_STORAGE_BUCKET`) before image uploads. Existing local SQLite data is not automatically migrated to Supabase.
+On Vercel, the API initializes its PostgreSQL schema and seeds initial data on first startup. Initialization is serialized with a PostgreSQL advisory lock and recorded in the protected `app_seed_flags` table, so later serverless cold starts skip repeated DDL. When changing the PostgreSQL schema initializer, bump its `postgres-schema-init-vN` marker in `server/postgres.js` so the new migration runs once. Configure a Supabase **transaction pooler** connection string (port `6543`) as `DATABASE_URL`. Create a **public** Storage bucket named `shahi-uploads` (or use the value configured by `SUPABASE_STORAGE_BUCKET`) before image uploads. Existing local SQLite data is not automatically migrated to Supabase.
 
 ### Customer order access
 

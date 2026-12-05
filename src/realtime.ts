@@ -1,4 +1,5 @@
 import { createClient, type RealtimeChannel } from "@supabase/supabase-js";
+import { apiUrl } from "./api";
 
 let client: ReturnType<typeof createClient> | null = null;
 
@@ -34,7 +35,7 @@ const subscribeToLocalBroadcast = (
     inFlight = true;
     try {
       const query = new URLSearchParams({ topic, after: String(cursor), since: String(startedAt) });
-      const response = await fetch(`/api/realtime/messages?${query}`, { cache: "no-store" });
+      const response = await fetch(apiUrl(`/api/realtime/messages?${query}`), { cache: "no-store", credentials: "include" });
       if (stopped) return;
       if (!response.ok) throw new Error("Local live-message polling failed.");
       const result: { events: { id: number; event: string; payload: unknown }[]; nextCursor: number } = await response.json();
@@ -72,10 +73,21 @@ export const subscribeToBroadcast = (
   }
   const supabase = getClient();
   const channel: RealtimeChannel = supabase.channel(topic);
+  let stopped = false;
+  let disconnected = false;
   channel
     .on("broadcast", { event }, ({ payload }) => onMessage(payload))
     .subscribe((status) => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") onError?.();
+      if (stopped) return;
+      if (status === "SUBSCRIBED") {
+        disconnected = false;
+      } else if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") && !disconnected) {
+        disconnected = true;
+        onError?.();
+      }
     });
-  return () => { void supabase.removeChannel(channel); };
+  return () => {
+    stopped = true;
+    void supabase.removeChannel(channel);
+  };
 };

@@ -91,10 +91,14 @@ export function normalizeBillItems(input, { allowEmpty = false } = {}) {
     if (!item || typeof item !== "object" || typeof item.name !== "string"
       || !item.name.trim() || item.name.trim().length > 100
       || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 100
-      || !Number.isSafeInteger(item.unitPrice) || item.unitPrice < 0 || item.unitPrice > 1000000000) {
+      || !Number.isSafeInteger(item.unitPrice) || item.unitPrice < 0 || item.unitPrice > 1000000000
+      || (item.menuItemId !== undefined && item.menuItemId !== null && (!Number.isSafeInteger(item.menuItemId) || item.menuItemId < 1))) {
       throw badRequest("Check each item name, quantity, and unit price.");
     }
-    return { name: item.name.trim(), quantity: item.quantity, unitPrice: item.unitPrice };
+    return {
+      name: item.name.trim(), quantity: item.quantity, unitPrice: item.unitPrice,
+      ...(item.menuItemId === undefined || item.menuItemId === null ? {} : { menuItemId: item.menuItemId }),
+    };
   });
   const subtotal = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
   if (!Number.isSafeInteger(subtotal) || subtotal > 1000000000) throw badRequest("Bill item total is too large.");
@@ -235,10 +239,11 @@ export async function createBillPdf(order, settings, overrides = {}, { includeQr
   drawItemHeader();
   for (const [index, item] of order.items.entries()) {
     const lineTotal = Number(item.unitPrice) * Number(item.quantity);
+    const savedAmount = Math.max(0, Number(item.originalPrice ?? item.unitPrice) - Number(item.unitPrice));
     const y = doc.y;
     doc.font("Helvetica").fontSize(isThermal ? 7 : 8);
     const nameHeight = doc.heightOfString(item.name, { width: nameWidth - 8 });
-    const height = Math.max(22, nameHeight + 10);
+    const height = Math.max(22, nameHeight + (savedAmount ? 9 : 0) + 10);
     if (!isThermal && y + height > doc.page.height - 230) {
       doc.addPage();
       doc.y = doc.page.margins.top;
@@ -247,6 +252,10 @@ export async function createBillPdf(order, settings, overrides = {}, { includeQr
     if (!isThermal && index % 2 === 1) doc.save().rect(left, doc.y, contentWidth, height).fill("#f8f6f2").restore();
     doc.font("Helvetica").fontSize(isThermal ? 7 : 8).fillColor("#453b33");
     doc.text(item.name, left + 5, doc.y + 6, { width: nameWidth - 8 });
+    if (savedAmount) {
+      doc.font("Helvetica").fontSize(6).fillColor("#527b58")
+        .text(`You saved ${money(savedAmount * Number(item.quantity), settings.currencySymbol)}`, left + 5, doc.y + 6 + nameHeight, { width: nameWidth - 8 });
+    }
     doc.text(String(item.quantity), left + nameWidth, doc.y + 6, { width: qtyWidth, align: "center" });
     doc.text(money(item.unitPrice, settings.currencySymbol), left + nameWidth + qtyWidth, doc.y + 6, { width: priceWidth - 3, align: "right" });
     doc.text(money(lineTotal, settings.currencySymbol), left + nameWidth + qtyWidth + priceWidth, doc.y + 6, { width: priceWidth - 3, align: "right" });

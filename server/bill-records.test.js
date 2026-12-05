@@ -28,7 +28,8 @@ function createBillRecordsDatabase() {
   );
   CREATE TABLE order_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-    item_id INTEGER, item_name TEXT NOT NULL, quantity INTEGER NOT NULL, unit_price INTEGER NOT NULL, unit_cost INTEGER
+    item_id INTEGER, item_name TEXT NOT NULL, quantity INTEGER NOT NULL, unit_price INTEGER NOT NULL, unit_cost INTEGER,
+    original_price INTEGER NOT NULL DEFAULT 0, charged_price INTEGER NOT NULL DEFAULT 0, discount_label TEXT NOT NULL DEFAULT ''
   );
   CREATE TABLE order_status_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT, order_id TEXT NOT NULL REFERENCES orders(id), status TEXT NOT NULL, changed_by TEXT NOT NULL
@@ -138,6 +139,27 @@ test("issuing a paid manual bill creates one completed order and one Finance pay
       /already issued/,
     );
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM orders").get().count, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test("manual bill order items keep discounted price snapshots", async () => {
+  const db = createBillRecordsDatabase();
+  try {
+    db.prepare("INSERT INTO menu_items (id,name,price,unit_cost) VALUES (1,'Tea',100,40)").run();
+    const snapshot = manualSnapshot();
+    snapshot.order.subtotal = 200;
+    snapshot.order.total = 180;
+    snapshot.total = 180;
+    snapshot.overrides.discount = 20;
+    snapshot.order.items = [
+      { name: "Tea", quantity: 2, unitPrice: 90, originalPrice: 100, chargedPrice: 90, discountLabel: "10% OFF", menuItemId: 1 },
+    ];
+    await issueManualBillOrder(db, snapshot, "2026-12-04 10:01:00", "admin@example.test");
+    const item = db.prepare(`SELECT unit_price AS unitPrice,original_price AS originalPrice,
+      charged_price AS chargedPrice,discount_label AS discountLabel,unit_cost AS unitCost FROM order_items`).get();
+    assert.deepEqual(item, { unitPrice: 90, originalPrice: 100, chargedPrice: 90, discountLabel: "10% OFF", unitCost: 40 });
   } finally {
     db.close();
   }

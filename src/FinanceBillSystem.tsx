@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, FileText, Info, Plus, Printer, RefreshCw, Save, Search, Settings2, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
-import { api, json } from "./api";
+import { api, downloadFile, json } from "./api";
+import { PriceTag } from "./PriceTag";
 import "./finance-bills.css";
 
 type BillSettings = {
@@ -32,7 +33,7 @@ type BillOrder = BillOrderListEntry & {
   subtotal: number;
   discount: number;
   couponCode: string;
-  items: { name: string; quantity: number; unitPrice: number }[];
+  items: { name: string; quantity: number; unitPrice: number; originalPrice?: number; discountLabel?: string }[];
   paidBalance: number;
   paymentMethods: string[];
   billPaymentStatus?: string;
@@ -57,8 +58,8 @@ type SavedBillSnapshot = BillData & {
   includeQr: boolean;
   paymentStatus: string;
 };
-type BillMenuItem = { id: number; name: string; category: string; price: number; available: boolean };
-type BillLine = { name: string; quantity: number; unitPrice: number };
+type BillMenuItem = { id: number; name: string; category: string; price: number; finalPrice?: number; hasDiscount?: boolean; discountLabel?: string; available: boolean };
+type BillLine = { name: string; quantity: number; unitPrice: number; menuItemId?: number; originalPrice?: number; discountLabel?: string };
 
 const money = (amount: number, symbol: string) => `${symbol}${Number(amount || 0).toLocaleString("en-BD")}`;
 const orderNumber = (id: string) => `#${id.slice(-6).toUpperCase()}`;
@@ -85,10 +86,15 @@ function printableBill(data: BillData, edits: BillEdits, includeQr: boolean, qrD
   const orderLabel = order.orderType === "manual"
     ? `Manual bill${order.tableNumber ? ` · Table ${escapeHtml(order.tableNumber)}` : ""}`
     : order.orderType === "online" ? "Online order" : `Table ${escapeHtml(order.tableNumber || "—")}`;
-  const lines = order.items.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td>${item.quantity}</td><td>${htmlMoney(item.unitPrice, settings.currencySymbol)}</td><td>${htmlMoney(item.unitPrice * item.quantity, settings.currencySymbol)}</td></tr>`).join("");
+  const lines = order.items.map((item) => {
+    const saved = Math.max(0, (item.originalPrice ?? item.unitPrice) - item.unitPrice);
+    const savingsLine = saved ? `<small class="bill-savings">You saved ${htmlMoney(saved * item.quantity, settings.currencySymbol)}${item.discountLabel ? ` · ${escapeHtml(item.discountLabel)}` : ""}</small>` : "";
+    const prices = saved ? `<del>${htmlMoney(item.originalPrice || item.unitPrice, settings.currencySymbol)}</del><br>` : "";
+    return `<tr><td>${escapeHtml(item.name)}${savingsLine}</td><td>${item.quantity}</td><td>${prices}${htmlMoney(item.unitPrice, settings.currencySymbol)}</td><td>${htmlMoney(item.unitPrice * item.quantity, settings.currencySymbol)}</td></tr>`;
+  }).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(billNumber)} · ${escapeHtml(settings.cafeName)}</title>
     <style>
-      *{box-sizing:border-box}body{margin:0;padding:24px;color:#332c25;font:14px/1.45 Arial,sans-serif}.bill{width:100%;max-width:760px;margin:auto}.brand{text-align:center}.brand img{display:block;width:60px;height:60px;object-fit:contain;margin:0 auto 8px}.brand h1{margin:0;font:700 25px Georgia,serif}.brand p{margin:4px 0;color:#6b6259;font-size:12px}.meta{margin:18px 0;padding:12px;border-radius:6px;background:#f4efe8}.meta strong,.meta span{display:block}.meta span{margin-top:3px;color:#70675d;font-size:12px}.customer{display:flex;justify-content:space-between;gap:12px;margin:12px 0}.customer span{display:block;color:#71675c;font-size:12px}table{width:100%;border-collapse:collapse;font-size:12px}thead{color:#fff;background:#493a2d}th,td{padding:9px 7px;text-align:right}th:first-child,td:first-child{text-align:left}tbody tr:nth-child(even){background:#f8f6f2}.totals{width:min(360px,100%);margin:14px 0 0 auto}.total-line{display:flex;justify-content:space-between;padding:5px 7px;font-size:13px}.grand{margin-top:4px;padding:9px;border-radius:4px;background:#f1ece5;font-weight:bold}.payment{margin-top:15px;font-size:12px}.note{margin-top:8px;color:#6b6259;font-size:12px}.qr{display:block;width:90px;height:90px;margin:16px auto 4px}.footer{margin-top:20px;text-align:center;color:#8a6743;font-weight:bold}.print-button{display:block;margin:20px auto;padding:10px 18px;border:0;border-radius:4px;background:#8b6a45;color:white;font-weight:bold}
+      *{box-sizing:border-box}body{margin:0;padding:24px;color:#332c25;font:14px/1.45 Arial,sans-serif}.bill{width:100%;max-width:760px;margin:auto}.brand{text-align:center}.brand img{display:block;width:60px;height:60px;object-fit:contain;margin:0 auto 8px}.brand h1{margin:0;font:700 25px Georgia,serif}.brand p{margin:4px 0;color:#6b6259;font-size:12px}.meta{margin:18px 0;padding:12px;border-radius:6px;background:#f4efe8}.meta strong,.meta span{display:block}.meta span{margin-top:3px;color:#70675d;font-size:12px}.customer{display:flex;justify-content:space-between;gap:12px;margin:12px 0}.customer span{display:block;color:#71675c;font-size:12px}table{width:100%;border-collapse:collapse;font-size:12px}thead{color:#fff;background:#493a2d}th,td{padding:9px 7px;text-align:right}th:first-child,td:first-child{text-align:left}tbody tr:nth-child(even){background:#f8f6f2}.bill-savings{display:block;color:#527b58;font-size:10px}.totals{width:min(360px,100%);margin:14px 0 0 auto}.total-line{display:flex;justify-content:space-between;padding:5px 7px;font-size:13px}.grand{margin-top:4px;padding:9px;border-radius:4px;background:#f1ece5;font-weight:bold}.payment{margin-top:15px;font-size:12px}.note{margin-top:8px;color:#6b6259;font-size:12px}.qr{display:block;width:90px;height:90px;margin:16px auto 4px}.footer{margin-top:20px;text-align:center;color:#8a6743;font-weight:bold}.print-button{display:block;margin:20px auto;padding:10px 18px;border:0;border-radius:4px;background:#8b6a45;color:white;font-weight:bold}
       @page{size:${settings.paperSize === "80mm" ? "80mm auto" : "A4"};margin:${settings.paperSize === "80mm" ? "4mm" : "16mm"}}
       @media print{body{padding:0}.bill{max-width:none}.print-button{display:none}.brand h1{font-size:20px}.meta{margin:12px 0}th,td{padding:6px 4px}}
       ${settings.paperSize === "80mm" ? "body{padding:0;font-size:11px}.bill{width:72mm}.brand h1{font-size:18px}.meta{border-radius:0;background:#fff;border-top:1px dashed #555;border-bottom:1px dashed #555}table{font-size:10px}thead{color:#111;background:#fff}th{color:#111;background:#fff;border-bottom:1px solid #555}td{border-bottom:1px dotted #bbb}tbody tr:nth-child(even){background:#fff}.grand{border-radius:0;border-top:1px solid #555;background:#fff}th,td{padding:5px 2px}" : ""}
@@ -430,30 +436,17 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
     setProcessingBill(true);
     try {
       await recordBillPayment();
-      const response = await fetch("/api/admin/finance/bill-preview.pdf", {
+      const headers = await downloadFile("/api/admin/finance/bill-preview.pdf", `${currentBillData.billNumber}.pdf`, {
         method: "POST",
-        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(billRequestBody()),
       });
-      if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
-        throw new Error(result.error || "Unable to download the bill PDF.");
-      }
-      const orderId = response.headers.get("X-Order-Id");
-      const createdAt = response.headers.get("X-Order-Created-At");
+      const orderId = headers.get("X-Order-Id");
+      const createdAt = headers.get("X-Order-Created-At");
       if (mode === "manual" && orderId) {
         setManualOrderId(orderId);
         if (createdAt) setManualCreatedAt(createdAt);
       }
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${currentBillData.billNumber}.pdf`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setRecordsRevision((revision) => revision + 1);
     } catch (downloadError) {
       setError(downloadError instanceof Error ? downloadError.message : "Unable to download the bill PDF.");
@@ -503,19 +496,10 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
     setRecordActionId(`${record.id}:pdf`);
     setRecordsError("");
     try {
-      const response = await fetch(`/api/admin/finance/bill-records/${encodeURIComponent(record.id)}.pdf`, { credentials: "same-origin" });
-      if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
-        throw new Error(result.error || "Unable to download the saved bill.");
-      }
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${record.billNumber}.pdf`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await downloadFile(
+        `/api/admin/finance/bill-records/${encodeURIComponent(record.id)}.pdf`,
+        `${record.billNumber}.pdf`,
+      );
     } catch (downloadError) {
       setRecordsError(downloadError instanceof Error ? downloadError.message : "Unable to download the saved bill.");
     } finally {
@@ -550,7 +534,7 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
             </header>
             <div className="finance-bill-meta"><strong>Bill {currentBillData.billNumber}</strong><span>{currentOrder.id.startsWith("SC-") ? `Order ${orderNumber(currentOrder.id)} · ` : ""}{formatTimestamp(currentOrder.createdAt)}</span></div>
             <div className="finance-bill-customer"><strong>{currentOrder.orderType === "manual" ? `Manual bill${currentOrder.tableNumber ? ` · Table ${currentOrder.tableNumber}` : ""}` : currentOrder.orderType === "online" ? "Online order" : `Table ${currentOrder.tableNumber || "—"}`}</strong><span>{edits.customerName || "Guest"}</span><span>{currentOrder.customerPhone || "Phone not provided"}</span></div>
-            <table><thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Total</th></tr></thead><tbody>{currentOrder.items.map((item, index) => <tr key={`${item.name}-${index}`}><td>{item.name}</td><td>{item.quantity}</td><td>{money(item.unitPrice, settings.currencySymbol)}</td><td>{money(item.unitPrice * item.quantity, settings.currencySymbol)}</td></tr>)}</tbody></table>
+            <table><thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Total</th></tr></thead><tbody>{currentOrder.items.map((item, index) => <tr key={`${item.name}-${index}`}><td>{item.name}{(item.originalPrice ?? item.unitPrice) > item.unitPrice && <small className="finance-bill-savings">You saved {money(((item.originalPrice ?? item.unitPrice) - item.unitPrice) * item.quantity, settings.currencySymbol)}{item.discountLabel && ` · ${item.discountLabel}`}</small>}</td><td>{item.quantity}</td><td><PriceTag className="finance-bill-price" price={item.originalPrice ?? item.unitPrice} finalPrice={item.unitPrice} hasDiscount={(item.originalPrice ?? item.unitPrice) > item.unitPrice} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} /></td><td>{money(item.unitPrice * item.quantity, settings.currencySymbol)}</td></tr>)}</tbody></table>
             <div className="finance-bill-totals"><span>Subtotal<strong>{money(currentOrder.subtotal, settings.currencySymbol)}</strong></span><span>Discount{currentOrder.couponCode ? ` · ${currentOrder.couponCode}` : ""}<strong>{money(edits.discount, settings.currencySymbol)}</strong></span>
               {settings.taxPercent > 0 && <span>VAT ({settings.taxPercent}%)<strong>{money(totals.tax, settings.currencySymbol)}</strong></span>}
               {settings.serviceChargePercent > 0 && <span>Service charge ({settings.serviceChargePercent}%)<strong>{money(totals.serviceCharge, settings.currencySymbol)}</strong></span>}
@@ -567,7 +551,7 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
           <section className="finance-bill-tool-panel">
             <div><span className="panel-kicker">{mode === "order" ? "ADD-ONS" : "ITEMS"}</span><h3>{mode === "order" ? "Add to this bill" : "Build your bill"}</h3><p>{mode === "order" ? "Add items taken at the counter without changing the saved order." : "Choose menu items or add a custom item."}</p></div>
             <label className="finance-bill-menu-search">Search menu<input type="search" value={menuQuery} onChange={(event) => setMenuQuery(event.target.value)} placeholder="Search food or drinks" /></label>
-            {visibleMenuItems.length ? <div className="finance-bill-menu-results">{visibleMenuItems.map((item) => <button type="button" key={item.id} disabled={extraItems.length >= 50} onClick={() => addItem({ name: item.name, quantity: 1, unitPrice: item.price })}><span><strong>{item.name}</strong><small>{item.category}</small></span><span>{money(item.price, settings.currencySymbol)} <Plus size={14} /></span></button>)}</div> : <p className="finance-bill-tool-note">No menu items match. Add a custom item below.</p>}
+            {visibleMenuItems.length ? <div className="finance-bill-menu-results">{visibleMenuItems.map((item) => <button type="button" key={item.id} disabled={extraItems.length >= 50} onClick={() => addItem({ name: item.name, quantity: 1, menuItemId: item.id, unitPrice: item.finalPrice ?? item.price, originalPrice: item.price, discountLabel: item.discountLabel })}><span><strong>{item.name}</strong><small>{item.category}</small></span><span><PriceTag price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} /> <Plus size={14} /></span></button>)}</div> : <p className="finance-bill-tool-note">No menu items match. Add a custom item below.</p>}
             <form className="finance-bill-custom-item" onSubmit={(event) => {
               event.preventDefault();
               const price = Number(customItemPrice);
@@ -583,7 +567,7 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
             <div className="finance-bill-added-items">
               <strong>{mode === "order" ? "Added for this bill" : "Bill items"} <span>{extraItems.length}</span></strong>
               {extraItems.length ? extraItems.map((item, index) => <div className="finance-bill-added-row" key={`${item.name}-${index}`}>
-                <span>{item.name}<small>{money(item.unitPrice, settings.currencySymbol)} each</small></span>
+                <span>{item.name}<small><PriceTag price={item.originalPrice ?? item.unitPrice} finalPrice={item.unitPrice} hasDiscount={(item.originalPrice ?? item.unitPrice) > item.unitPrice} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} /> each</small></span>
                 <input aria-label={`Quantity for ${item.name}`} type="number" min="1" max="100" step="1" value={item.quantity} onChange={(event) => updateItemQuantity(index, Number(event.target.value))} />
                 <button type="button" aria-label={`Remove ${item.name}`} onClick={() => setExtraItems((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={14} /></button>
               </div>) : <p className="finance-bill-tool-note">{mode === "manual" ? "Add at least one item to create this bill." : "No extra items added."}</p>}

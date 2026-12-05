@@ -2,19 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownRight, ArrowRight, BadgePercent, Banknote, Bell, Check, ChevronDown,
   ChevronLeft, ChevronRight, CircleCheck, Clock3, Coffee, CreditCard, Database, Download, FileText, Flame, LayoutDashboard,
-  LocateFixed, LogOut, MapPin, MessageCircle, Minus, Phone, Plus, Printer, Search, Send, Settings2, ShoppingBag, ShoppingCart,
+  LocateFixed, LogOut, MapPin, Menu, MessageCircle, Minus, Phone, Plus, Printer, Search, Send, Settings2, ShoppingBag, ShoppingCart, Tag,
   Sparkles, Star, Table2, Trash2, TrendingUp, UtensilsCrossed, X,
 } from "lucide-react";
+import { createPortal } from "react-dom";
 import QRCode from "qrcode";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, json } from "./api";
+import { ADMIN_SESSION_EXPIRED_EVENT, api, json } from "./api";
 import { handleImageError, imageUrl } from "./image-assets";
 import { subscribeToBroadcast } from "./realtime";
-import type { CafeTable, Coupon, CustomerReview, DashboardData, Expense, FinanceOrder, FinanceReport, FinanceTrendPoint, MenuItem, Order, OrderMessage, OrderStatusEvent, OrderThread, PaymentTransaction, SiteSettings, TableMessageChannels, TableMessageSession } from "./types";
+import type { CafeTable, Coupon, CustomerReview, DashboardData, Expense, FinanceOrder, FinanceReport, FinanceTrendPoint, MenuCategory, MenuItem, Order, OrderMessage, OrderStatusEvent, OrderThread, PaymentTransaction, SiteSettings, TableMessageChannels, TableMessageSession } from "./types";
 import { ReviewsPage, StoryPage, VisitPage } from "./pages";
 import { ReviewManagement, WebsiteSettingsManagement } from "./admin-pages";
 import { updateSeoMetadata } from "./seo";
 import { DataExportCenter } from "./DataExportCenter";
+import { DiscountBadge, PriceTag } from "./PriceTag";
 import { BillsManagement } from "./FinanceBillSystem";
 import { OwnerAdmin } from "./OwnerAdmin";
 
@@ -46,7 +48,6 @@ const appendTransientOrderMessage = (orderId: string, message: OrderMessage) => 
   transientOrderMessages.set(orderId, next);
   return next;
 };
-const categories = ["All", "Coffee", "Food", "Snacks & Desserts"];
 const orderStatuses = ["New Order", "Confirmed", "Preparing", "Ready to Serve", "Completed", "Cancelled"];
 const heroImage = imageUrl("photo-1495474472287-4d71bcdd2085");
 const isValidTableNumber = (value: string) => /^\d{1,2}$/.test(value) && Number(value) >= 1 && Number(value) <= 99;
@@ -91,7 +92,14 @@ const formatFinanceDate = (date: string) => new Date(`${date}T12:00:00Z`).toLoca
 type CartLine = { item: MenuItem; quantity: number; note?: string };
 type ToastMessage = { text: string; tone?: "success" | "error" };
 type ActiveOrderAccess = { id: string; token: string };
-type CustomerOrderStatus = { status: string; tableNumber: string; orderType: "dine_in" | "online"; messageTopic?: string; statusHistory: OrderStatusEvent[] };
+type CustomerOrderStatus = {
+  status: string;
+  tableNumber: string;
+  orderType: "dine_in" | "online";
+  messageTopic?: string;
+  statusHistory: OrderStatusEvent[];
+  items?: Array<{ name: string; quantity: number; originalPrice: number; chargedPrice: number; discountLabel: string; unitCost: number | null }>;
+};
 type OrderMethod = "dine_in" | "online";
 type DeliveryCoordinates = { latitude: number; longitude: number } | null;
 const activeOrderStorageKey = "shahi-cafe-active-order";
@@ -125,23 +133,39 @@ export default function App() {
   const routerNavigate = useNavigate();
   const path = location.pathname;
   const [menu, setMenu] = useState<MenuItem[]>([]);
+  const [menuCategories, setMenuCategories] = useState<MenuCategory[]>([]);
   const [tables, setTables] = useState<CafeTable[]>([]);
   const [siteSettings, setSiteSettings] = useState<SiteSettings | null>(null);
   const [latestReviews, setLatestReviews] = useState<CustomerReview[]>([]);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [toasts, setToasts] = useState<Array<ToastMessage & { id: number }>>([]);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
-  const [toastKey, setToastKey] = useState(0);
+  const adminSessionExpiredRef = useRef(false);
+  const toastSequenceRef = useRef(0);
 
   const notify = useCallback((text: string, tone: ToastMessage["tone"] = "success") => {
-    setToast({ text, tone });
-    setToastKey((key) => key + 1);
+    const id = ++toastSequenceRef.current;
+    setToasts((current) => [...current.slice(-3), { id, text, tone }]);
   }, []);
+
+  useEffect(() => {
+    const handleExpiredSession = () => {
+      if (adminSessionExpiredRef.current) return;
+      adminSessionExpiredRef.current = true;
+      setAdminEmail(null);
+      notify("Your admin session expired. Please sign in again.", "error");
+    };
+    window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpiredSession);
+    return () => window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpiredSession);
+  }, [notify]);
 
   const loadPublicData = useCallback((signal?: AbortSignal) => {
     const requestOptions = signal ? { signal } : undefined;
     return Promise.all([
       api<MenuItem[]>("/api/menu", requestOptions).then((items) => {
         if (!signal?.aborted) setMenu(items);
+      }),
+      api<MenuCategory[]>("/api/menu/categories", requestOptions).then((categories) => {
+        if (!signal?.aborted) setMenuCategories(categories);
       }),
       api<CafeTable[]>("/api/tables", requestOptions).then((cafeTables) => {
         if (!signal?.aborted) setTables(cafeTables);
@@ -192,16 +216,25 @@ export default function App() {
   }, [loadPublicData, notify]);
 
   useEffect(() => {
+    if (path === "/admin" && adminEmail) return;
     updateSeoMetadata(path, menu, siteSettings, import.meta.env.VITE_SITE_URL || window.location.origin);
-  }, [path, menu, siteSettings]);
+  }, [path, menu, siteSettings, adminEmail]);
 
   const navigate = useCallback((next: string) => {
     routerNavigate(next);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    window.scrollTo({ top: 0, behavior });
   }, [routerNavigate]);
 
   const refreshMenu = useCallback(async () => {
-    setMenu(await api<MenuItem[]>("/api/menu"));
+    const items = await api<MenuItem[]>("/api/menu");
+    setMenu(items);
+    return items;
+  }, []);
+  const refreshMenuCategories = useCallback(async () => {
+    const categories = await api<MenuCategory[]>("/api/menu/categories");
+    setMenuCategories(categories);
+    return categories;
   }, []);
   const refreshReviews = useCallback(async () => {
     setLatestReviews(await api<CustomerReview[]>("/api/reviews/latest"));
@@ -209,6 +242,7 @@ export default function App() {
   const customerSite = <CustomerSite
     path={path}
     menu={menu}
+    menuCategories={menuCategories}
     tables={tables}
     settings={siteSettings}
     latestReviews={latestReviews}
@@ -225,8 +259,8 @@ export default function App() {
     <>
       <Routes>
         <Route path="/admin" element={adminEmail
-          ? <AdminDashboard email={adminEmail} notify={notify} onLogout={() => { setAdminEmail(null); void loadPublicData().catch((error: Error) => notify(error.message, "error")); navigate("/"); }} />
-          : <AdminLogin notify={notify} onLogin={(email) => setAdminEmail(email)} onHome={() => navigate("/")} />} />
+          ? <AdminDashboard email={adminEmail} menuCategories={menuCategories} refreshMenuCategories={refreshMenuCategories} notify={notify} onLogout={() => { setAdminEmail(null); void loadPublicData().catch((error: Error) => notify(error.message, "error")); navigate("/"); }} />
+          : <AdminLogin notify={notify} onLogin={(email) => { adminSessionExpiredRef.current = false; setAdminEmail(email); }} onHome={() => navigate("/")} />} />
         <Route path="/owner-admin" element={<OwnerAdmin notify={notify} onHome={() => navigate("/")} />} />
         <Route path="/" element={customerSite} />
         <Route path="/menu" element={customerSite} />
@@ -235,23 +269,25 @@ export default function App() {
         <Route path="/visit" element={customerSite} />
         <Route path="*" element={customerSite} />
       </Routes>
-      {toast && <Toast key={toastKey} text={toast.text} tone={toast.tone || "success"} onClose={() => setToast(null)} />}
+      {toasts.length > 0 && <div className="toast-stack" aria-label="Notifications">{toasts.map((toast) => <Toast key={toast.id} text={toast.text} tone={toast.tone || "success"} onClose={() => setToasts((current) => current.filter((entry) => entry.id !== toast.id))} />)}</div>}
     </>
   );
 }
 
 function Toast({ text, tone, onClose }: { text: string; tone: string; onClose: () => void }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
-    const timer = window.setTimeout(onClose, 3600);
+    const timer = window.setTimeout(() => onCloseRef.current(), 3600);
     return () => window.clearTimeout(timer);
-  }, [onClose]);
-  return <div className={`toast toast-${tone}`} role="status"><CircleCheck size={18} />{text}<button onClick={onClose} aria-label="Dismiss notification"><X size={15} /></button></div>;
+  }, []);
+  return <div className={`toast toast-${tone}`} role="status" aria-live="polite" aria-atomic="true"><CircleCheck size={18} />{text}<button onClick={onClose} aria-label="Dismiss notification"><X size={15} /></button></div>;
 }
 
-function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onMenuChanged, onReviewsChanged }: {
-  path: string; menu: MenuItem[]; tables: CafeTable[]; settings: SiteSettings | null; latestReviews: CustomerReview[];
+function CustomerSite({ path, menu, menuCategories, tables, settings, latestReviews, notify, onMenuChanged, onReviewsChanged }: {
+  path: string; menu: MenuItem[]; menuCategories: MenuCategory[]; tables: CafeTable[]; settings: SiteSettings | null; latestReviews: CustomerReview[];
   notify: (message: string, tone?: "success" | "error") => void;
-  onMenuChanged: () => Promise<void>; onReviewsChanged: () => Promise<void>;
+  onMenuChanged: () => Promise<MenuItem[]>; onReviewsChanged: () => Promise<void>;
 }) {
   const location = useLocation();
   const params = new URLSearchParams(window.location.search);
@@ -264,6 +300,8 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
   const [cart, setCart] = useState<Record<number, CartLine>>({});
   const [cartOpen, setCartOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
+  const mobileNavRef = useRef<HTMLElement | null>(null);
+  const mobileMenuToggleRef = useRef<HTMLButtonElement | null>(null);
   const [search, setSearch] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
   const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
@@ -345,24 +383,45 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
 
   useEffect(() => {
     const target = location.hash.slice(1) || (location.pathname === "/menu" ? "menu" : "");
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
     if (target) {
-      window.setTimeout(() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth" }), 40);
+      window.setTimeout(() => document.getElementById(target)?.scrollIntoView({ behavior }), 40);
     } else {
-      window.scrollTo({ top: 0 });
+      window.scrollTo({ top: 0, behavior });
     }
     setMobileNav(false);
   }, [location.pathname, location.hash]);
+  useEffect(() => {
+    const header = document.querySelector<HTMLElement>(".site-header");
+    if (!header) return;
+    const updateShadow = () => header.classList.toggle("site-header-scrolled", window.scrollY > 4);
+    updateShadow();
+    window.addEventListener("scroll", updateShadow, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", updateShadow);
+      header.classList.remove("site-header-scrolled");
+    };
+  }, []);
   useEffect(() => {
     if (!mobileNav) return;
     const previousOverflow = document.body.style.overflow;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMobileNav(false);
     };
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)
+        || mobileNavRef.current?.contains(target)
+        || mobileMenuToggleRef.current?.contains(target)) return;
+      setMobileNav(false);
+    };
     document.body.style.overflow = "hidden";
     window.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("pointerdown", closeOnOutsidePointer, true);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
     };
   }, [mobileNav]);
   useEffect(() => {
@@ -479,14 +538,47 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
   }, [activeOrderAccess?.id, activeOrderAccess?.token, orderPanelOpen]);
 
   const filtered = useMemo(() => menu.filter((item) =>
-    (activeCategory === "All" || item.category === activeCategory)
+    (activeCategory === "All" || (activeCategory === "Offers" ? item.hasDiscount : item.category.toLowerCase() === activeCategory.toLowerCase()))
     && `${item.name} ${item.description}`.toLowerCase().includes(search.toLowerCase()),
   ), [menu, activeCategory, search]);
-  const featuredCoffee = menu.filter((item) => item.category === "Coffee").slice(0, 3);
+  const customerCategories = useMemo(() => menuCategories.filter((category) => category.availableCount > 0), [menuCategories]);
+  useEffect(() => {
+    if (activeCategory !== "All" && activeCategory !== "Offers" && !customerCategories.some((category) => category.name === activeCategory)) {
+      setActiveCategory("All");
+    }
+  }, [activeCategory, customerCategories]);
+  const featuredCoffee = menu.filter((item) => item.category.toLowerCase() === "coffee").slice(0, 3);
   const cartItems = Object.values(cart);
-  const subtotal = cartItems.reduce((sum, line) => sum + line.item.price * line.quantity, 0);
+  const subtotal = cartItems.reduce((sum, line) => sum + (line.item.finalPrice ?? line.item.price) * line.quantity, 0);
   const discount = appliedCoupon ? Math.round(subtotal * appliedCoupon.discountPercent / 100) : 0;
   const itemCount = cartItems.reduce((sum, line) => sum + line.quantity, 0);
+  useEffect(() => {
+    const now = Date.now();
+    const nextBoundary = menu.flatMap((item) => [item.discountStartsAt, item.discountEndsAt])
+      .map((value) => value ? Date.parse(value) : NaN)
+      .filter((timestamp) => Number.isFinite(timestamp) && timestamp > now)
+      .sort((a, b) => a - b)[0];
+    if (!nextBoundary) return;
+    const timer = window.setTimeout(() => {
+      void onMenuChanged().then((latestMenu) => {
+        const byId = new Map(latestMenu.map((item) => [item.id, item]));
+        const cartPriceChanged = Object.values(cart).some(({ item }) => {
+          const current = byId.get(item.id);
+          return current && (current.finalPrice ?? current.price) !== (item.finalPrice ?? item.price);
+        });
+        setCart((current) => Object.fromEntries(Object.entries(current).map(([id, line]) => [
+          id, { ...line, item: byId.get(line.item.id) || line.item },
+        ])));
+        setSelectedItem((current) => current ? byId.get(current.id) || current : null);
+        if (cartPriceChanged) {
+          const message = "Price updated. Review the prices in your bag, then place your order again.";
+          setOrderPlacementError(message);
+          notify(message, "error");
+        }
+      }).catch((error) => notify(error instanceof Error ? `Menu refresh failed: ${error.message}` : "Menu refresh failed.", "error"));
+    }, Math.min(nextBoundary - now + 250, 2147483000));
+    return () => window.clearTimeout(timer);
+  }, [menu, cart, onMenuChanged, notify]);
 
   const updateQuantity = (item: MenuItem, amount: number, note = "") => {
     setCart((current) => {
@@ -597,7 +689,12 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
         deliveryLatitude: orderMethod === "online" ? deliveryCoordinates?.latitude ?? null : null,
         deliveryLongitude: orderMethod === "online" ? deliveryCoordinates?.longitude ?? null : null,
         instructions: orderInstructions, couponCode,
-        items,
+        items: items.map((entry) => ({
+          ...entry,
+          expectedPrice: cart[entry.id]?.item.finalPrice ?? cart[entry.id]?.item.price
+            ?? menu.find((menuItem) => menuItem.id === entry.id)?.finalPrice
+            ?? menu.find((menuItem) => menuItem.id === entry.id)?.price,
+        })),
       }));
       const now = Date.now();
       persistOrderAccess({ id: order.id, token: order.accessToken });
@@ -631,6 +728,21 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unable to place your order.";
+      if (message.includes("Price updated")) {
+        setOrderPlacementError(message);
+        notify(message, "error");
+        try {
+          const currentMenu = await onMenuChanged();
+          const byId = new Map(currentMenu.map((item) => [item.id, item]));
+          setSelectedItem((current) => current ? byId.get(current.id) || current : null);
+          setCart((current) => Object.fromEntries(Object.entries(current).map(([id, line]) => [
+            id, { ...line, item: byId.get(line.item.id) || line.item },
+          ])));
+        } catch (refreshError) {
+          notify(refreshError instanceof Error ? `Menu refresh failed: ${refreshError.message}` : "Menu refresh failed.", "error");
+        }
+        return false;
+      }
       setOrderPlacementError(message);
       notify(message, "error");
       try {
@@ -692,7 +804,7 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
       <header className="site-header">
         <Link className="brand-link" to="/" onClick={() => setMobileNav(false)}><img src="/logo.png" alt="SHAHI CAFE" /></Link>
         <button className={`mobile-nav-backdrop ${mobileNav ? "is-visible" : ""}`} type="button" aria-label="Close navigation" tabIndex={mobileNav ? 0 : -1} onClick={() => setMobileNav(false)} />
-        <nav id="primary-navigation" className={`main-nav ${mobileNav ? "nav-open" : ""}`} aria-label="Main navigation">
+        <nav ref={mobileNavRef} id="primary-navigation" className={`main-nav ${mobileNav ? "nav-open" : ""}`} aria-label="Main navigation">
           <div className="mobile-nav-top">
             <Link to="/" onClick={() => setMobileNav(false)}><img src="/logo.png" alt="SHAHI CAFE" /></Link>
             <button className="mobile-menu-close" type="button" onClick={() => setMobileNav(false)} aria-label="Close menu"><X size={19} /></button>
@@ -727,12 +839,11 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
             </label>
           )}
           {tableFromQr && <div className="qr-table-pill"><span /> Ordering at Table {tableFromQr.table_number}</div>}
-          {orderMethod === "dine_in" && tableNumber && <TableChatWidget key={tableNumber} tableNumber={tableNumber} notify={notify} />}
-          {activeOrderAccess && !terminalOrderSeen && <button className={`my-order-button ${orderUnread ? "my-order-unread" : ""}`} type="button" onClick={openOrderPanel} aria-label={orderUnread ? "My Order, new update" : "My Order"}>
-            <MessageCircle size={16} /><span>My Order</span>{orderUnread && <i aria-hidden="true" />}
+          {activeOrderAccess && !terminalOrderSeen && <button className={`my-order-button ${orderUnread ? "my-order-unread" : ""}`} type="button" onClick={openOrderPanel} aria-label={orderUnread ? "My Orders, new update" : "My Orders"}>
+            <MessageCircle size={16} /><span>My Orders</span>{orderUnread && <i aria-hidden="true" />}
           </button>}
           <button className="bag-button" onClick={() => setCartOpen(true)} aria-label={`Open bag, ${itemCount} items`}><ShoppingBag size={18} /><span>Bag</span>{itemCount > 0 && <b>{itemCount}</b>}</button>
-          <button className={`mobile-menu-toggle ${mobileNav ? "is-open" : ""}`} type="button" onClick={() => setMobileNav(!mobileNav)} aria-label={mobileNav ? "Close navigation" : "Open navigation"} aria-expanded={mobileNav} aria-controls="primary-navigation">
+          <button ref={mobileMenuToggleRef} className={`mobile-menu-toggle ${mobileNav ? "is-open" : ""}`} type="button" onClick={() => setMobileNav(!mobileNav)} aria-label={mobileNav ? "Close navigation" : "Open navigation"} aria-expanded={mobileNav} aria-controls="primary-navigation">
             <span /><span /><span />
           </button>
         </div>
@@ -776,7 +887,7 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
               <label className="menu-search"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search the menu" aria-label="Search menu" />{search && <button onClick={() => setSearch("")} aria-label="Clear search"><X size={15} /></button>}</label>
             </div>
             <div className="menu-toolbar">
-              <div className="category-tabs" role="tablist">{categories.map((category) => <button key={category} className={activeCategory === category ? "category-active" : ""} onClick={() => setActiveCategory(category)}>{category === "Coffee" ? <Coffee size={15} /> : category === "Food" ? <UtensilsCrossed size={15} /> : category === "Snacks & Desserts" ? <Sparkles size={15} /> : null}{category}</button>)}</div>
+              <div className="category-tabs" role="tablist"><button className={activeCategory === "All" ? "category-active" : ""} onClick={() => setActiveCategory("All")}>All</button>{customerCategories.map((category) => <button key={category.id} className={activeCategory === category.name ? "category-active" : ""} onClick={() => setActiveCategory(category.name)}>{category.name === "Coffee" ? <Coffee size={15} /> : category.name === "Food" ? <UtensilsCrossed size={15} /> : category.name === "Snacks & Desserts" ? <Sparkles size={15} /> : <Tag size={15} />}{category.name}</button>)}{menu.some((item) => item.hasDiscount) && <button className={activeCategory === "Offers" ? "category-active" : ""} onClick={() => setActiveCategory("Offers")}>Offers</button>}</div>
               <span className="menu-count">{filtered.length} delicious things</span>
             </div>
             {filtered.length ? <div className="product-grid">{filtered.map((item, index) => <ProductCard key={item.id} item={item} index={index} onClick={() => { setOrderPlacementError(""); setSelectedItem(item); }} onAdd={() => addToCart(item)} />)}</div> : <div className="empty-menu"><Search size={24} /><strong>No matches this time</strong><span>Try a different search or category.</span></div>}
@@ -791,8 +902,8 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
 
         <section className="section story-section" id="story">
           <div className="story-images">
-            <img className="story-main" src={imageUrl("photo-1442512595331-e89e73853f31")} alt="Freshly brewed coffee" loading="lazy" onError={handleImageError} />
-            <img className="story-small" src={imageUrl("photo-1493857671505-72967e2e2760")} alt="A warm cafe corner" loading="lazy" onError={handleImageError} />
+            <img className="story-main image-fade-in" src={imageUrl("photo-1442512595331-e89e73853f31")} alt="Freshly brewed coffee" loading="lazy" decoding="async" onLoad={(event) => event.currentTarget.classList.add("image-loaded")} onError={handleImageError} />
+            <img className="story-small image-fade-in" src={imageUrl("photo-1493857671505-72967e2e2760")} alt="A warm cafe corner" loading="lazy" decoding="async" onLoad={(event) => event.currentTarget.classList.add("image-loaded")} onError={handleImageError} />
             <div className="story-seal"><span>GOOD<br />THINGS</span><b>SHAHI</b><strong>CAFE</strong></div>
           </div>
           <div className="story-copy"><span className="eyebrow eyebrow-dark">A PLACE TO PAUSE</span><h2>Rooted in warmth.<br />Made for <em>today.</em></h2><p>{settings?.story.intro || "Add your cafe introduction in Website Settings."}</p><p>{settings?.story.philosophy || "Add your cafe philosophy in Website Settings."}</p><Link className="text-link" to="/story">Read our story <ArrowRight size={15} /></Link></div>
@@ -818,13 +929,15 @@ function CustomerSite({ path, menu, tables, settings, latestReviews, notify, onM
 
       <footer className="site-footer">
         <div className="footer-main">
-          <div className="footer-brand"><img src="/logo.png" alt="SHAHI CAFE" /><p>A royal taste.<br />A modern experience.</p></div>
+          <div className="footer-brand"><img src="/logo.png" alt="SHAHI CAFE" loading="lazy" decoding="async" /><p>A royal taste.<br />A modern experience.</p></div>
           <div className="footer-column"><span>EXPLORE</span><Link to="/menu#menu">The menu</Link><Link to="/story">Our story</Link><Link to="/reviews">Customer reviews</Link><Link to="/visit">Visit us</Link></div>
           <div className="footer-column"><span>COME FIND US</span><p>{settings?.address && !settings.address.toLowerCase().includes("not set") ? settings.address : "Address not set yet."}</p><p><Link to="/visit">View opening hours</Link></p></div>
           <div className="footer-column footer-signoff"><span>A LITTLE NOTE</span><p>Good coffee tastes even better<br />when shared. Bring someone along.</p><Link to="/menu#menu">Order something lovely <ArrowRight size={15} /></Link></div>
         </div>
         <div className="footer-bottom"><span>© 2026 SHAHI CAFE. MADE WITH CARE.</span><span>BDT · ৳</span></div>
       </footer>
+
+      {orderMethod === "dine_in" && tableNumber && <TableChatWidget key={tableNumber} tableNumber={tableNumber} notify={notify} />}
 
       {cartOpen && <CartDrawer
         cart={cartItems}
@@ -900,23 +1013,26 @@ function ProductCard({ item, index, onClick, onAdd }: { item: MenuItem; index: n
   return (
     <article className="product-card" style={{ animationDelay: `${Math.min(index, 6) * 55}ms` }}>
       <button className="product-card-open" onClick={onClick} aria-label={`View ${item.name} details`}>
-        <span className="product-image">
+        <span className={`product-image ${item.featured > 0 ? "product-image-featured" : ""}`}>
           {!imageLoaded && <span className="product-image-skeleton" aria-hidden="true" />}
           <img
+            className="image-fade-in"
             src={imageUrl(item.image)}
             alt=""
             loading="lazy"
-            onLoad={() => setImageLoaded(true)}
+            decoding="async"
+            onLoad={(event) => { event.currentTarget.classList.add("image-loaded"); setImageLoaded(true); }}
             onError={(event) => { setImageLoaded(true); handleImageError(event); }}
           />
           {item.featured > 0 && <span className="product-tag"><Flame size={12} /> CUSTOMER FAVORITE</span>}
+          {item.hasDiscount && <DiscountBadge label={item.discountLabel || ""} endsAt={item.discountEndsAt} />}
         </span>
         <span className="product-details">
           <span className="product-copy">
             <span className="product-category">{item.category}</span>
             <span className="product-name">{item.name}</span>
             <span className="product-description">{item.description}</span>
-            <strong className="product-price">{money(item.price)}</strong>
+            <PriceTag className="product-price" price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} savedAmount={item.savedAmount} />
           </span>
         </span>
       </button>
@@ -969,12 +1085,23 @@ function CartDrawer({ cart, total, discount, appliedCoupon, couponInput, onCoupo
   instructions: string; onInstructions: (value: string) => void; placing: boolean; onPlace: () => void; tableLocked: boolean; tableError: string; deliveryError: string; orderError: string;
 }) {
   const count = cart.reduce((sum, line) => sum + line.quantity, 0);
+  const saved = cart.reduce((sum, { item, quantity }) => sum + (item.savedAmount || 0) * quantity, 0);
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
   return <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <aside className="cart-drawer" role="dialog" aria-modal="true" aria-label="Your bag">
       <div className="drawer-heading"><div><span className="eyebrow eyebrow-dark">YOUR LITTLE ORDER</span><h2>Your bag <span>{count}</span></h2></div><button className="icon-button" onClick={onClose} aria-label="Close bag"><X /></button></div>
       <div className="cart-content">
         {cart.length ? <>
-          <div className="cart-lines">{cart.map(({ item, quantity, note }) => <div className="cart-line" key={item.id}><img src={imageUrl(item.image)} alt="" loading="lazy" onError={handleImageError} /><div className="cart-line-info"><strong>{item.name}</strong><span>{money(item.price)}</span>{note && <small className="cart-item-note">Note: {note}</small>}<div className="quantity-control"><button onClick={() => onQuantity(item, -1)} aria-label={`Remove one ${item.name}`}><Minus size={15} /></button><span>{quantity}</span><button onClick={() => onQuantity(item, 1)} aria-label={`Add one ${item.name}`}><Plus size={15} /></button></div></div><strong className="line-total">{money(item.price * quantity)}</strong><button className="cart-remove-button" onClick={() => onRemove(item)} aria-label={`Remove ${item.name} from bag`}><Trash2 size={17} /></button></div>)}</div>
+          <div className="cart-lines">{cart.map(({ item, quantity, note }) => <div className="cart-line" key={item.id}><img src={imageUrl(item.image)} alt="" loading="lazy" decoding="async" onError={handleImageError} /><div className="cart-line-info"><strong>{item.name}</strong><PriceTag className="cart-line-price" price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} savedAmount={item.savedAmount} showSavings />{note && <small className="cart-item-note">Note: {note}</small>}<div className="quantity-control"><button onClick={() => onQuantity(item, -1)} aria-label={`Remove one ${item.name}`}><Minus size={15} /></button><span>{quantity}</span><button onClick={() => onQuantity(item, 1)} aria-label={`Add one ${item.name}`}><Plus size={15} /></button></div></div><strong className="line-total">{money((item.finalPrice ?? item.price) * quantity)}</strong><button className="cart-remove-button" onClick={() => onRemove(item)} aria-label={`Remove ${item.name} from bag`}><Trash2 size={17} /></button></div>)}</div>
           <div className="cart-form">
             {!tableLocked && <div className="order-method-picker" role="group" aria-label="Choose how to order">
               <button type="button" className={orderMethod === "dine_in" ? "order-method-active" : ""} aria-pressed={orderMethod === "dine_in"} onClick={() => onOrderMethodChange("dine_in")}><Table2 size={15} /> Dine in</button>
@@ -999,7 +1126,7 @@ function CartDrawer({ cart, total, discount, appliedCoupon, couponInput, onCoupo
           </div>
         </> : <div className="cart-empty"><span className="empty-bag-icon"><ShoppingBag size={27} /></span><h3>Your bag is taking a breather.</h3><p>Something delicious is just around the corner.</p><button className="button button-dark" onClick={onClose}>Explore the menu <ArrowRight size={16} /></button></div>}
       </div>
-      {cart.length > 0 && <div className="cart-checkout"><div className="checkout-row"><span>Subtotal</span><strong>{money(total)}</strong></div>{discount > 0 && <div className="checkout-row checkout-discount"><span>Coupon savings</span><strong>−{money(discount)}</strong></div>}<div className="checkout-row checkout-total"><span>Total</span><strong>{money(total - discount)}</strong></div>{orderError && <p className="inline-error" role="alert">{orderError}</p>}<button className="button button-dark checkout-button" disabled={placing} onClick={onPlace}>{placing ? <span className="button-spinner" /> : <>Place my order <ArrowRight size={17} /></>}</button><p><CreditCard size={13} /> {orderMethod === "online" ? "Payment arranged when we confirm your delivery" : "Pay at the counter · No surprise fees"}</p></div>}
+      {cart.length > 0 && <div className="cart-checkout"><div className="checkout-row"><span>Subtotal</span><strong>{money(total)}</strong></div>{saved > 0 && <div className="checkout-row checkout-saved"><span>You saved</span><strong>{money(saved)}</strong></div>}{discount > 0 && <div className="checkout-row checkout-discount"><span>Coupon savings</span><strong>−{money(discount)}</strong></div>}<div className="checkout-row checkout-total"><span>Total</span><strong>{money(total - discount)}</strong></div>{orderError && <p className="inline-error" role="alert">{orderError}</p>}<button className="button button-dark checkout-button" disabled={placing} onClick={onPlace}>{placing ? <span className="button-spinner" /> : <>Place my order <ArrowRight size={17} /></>}</button><p><CreditCard size={13} /> {orderMethod === "online" ? "Payment arranged when we confirm your delivery" : "Pay at the counter · No surprise fees"}</p></div>}
     </aside>
   </div>;
 }
@@ -1021,8 +1148,9 @@ function ProductModal({ item, orderMethod, tableNumber, tables, allowDelivery, o
   const [applyingCoupon, setApplyingCoupon] = useState(false);
   const [couponExpanded, setCouponExpanded] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
-  const couponDiscount = appliedCoupon ? Math.round(item.price * quantity * appliedCoupon.discountPercent / 100) : 0;
-  const total = item.price * quantity - couponDiscount;
+  const currentPrice = item.finalPrice ?? item.price;
+  const couponDiscount = appliedCoupon ? Math.round(currentPrice * quantity * appliedCoupon.discountPercent / 100) : 0;
+  const total = currentPrice * quantity - couponDiscount;
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const applyCoupon = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1101,14 +1229,14 @@ function ProductModal({ item, orderMethod, tableNumber, tables, allowDelivery, o
         <div ref={bodyRef} className="product-modal-body">
           <div className="product-modal-image-wrap">
             {!imageLoaded && <span className="product-modal-image-skeleton" aria-hidden="true" />}
-            <img src={imageUrl(item.image)} alt={item.name} loading="lazy" onLoad={() => setImageLoaded(true)} onError={(event) => { setImageLoaded(true); handleImageError(event); }} />
+            <img className="image-fade-in" src={imageUrl(item.image)} alt={item.name} loading="lazy" decoding="async" onLoad={(event) => { event.currentTarget.classList.add("image-loaded"); setImageLoaded(true); }} onError={(event) => { setImageLoaded(true); handleImageError(event); }} />
           </div>
           <div className="product-modal-copy">
             {!confirming ? <>
               <span className="eyebrow eyebrow-dark">{item.category}</span>
               <h2 id="product-modal-title">{item.name}</h2>
               <p>{item.description}</p>
-              <div className="modal-price">{money(item.price)} <span>Freshly made, just for you.</span></div>
+              <div className="modal-price"><PriceTag price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} savedAmount={item.savedAmount} /> <span>Freshly made, just for you.</span></div>
               {orderMethod === "online" && !changingTable
                 ? <div className="product-table-chip"><span><MapPin size={15} /> Order method <strong>Online delivery</strong><Check size={14} /></span>{allowDelivery && <button type="button" onClick={() => setChangingTable(true)}>Change</button>}</div>
                 : tableNumber && !changingTable
@@ -1134,7 +1262,7 @@ function ProductModal({ item, orderMethod, tableNumber, tables, allowDelivery, o
                   <output aria-live="polite">{quantity}</output>
                   <button type="button" onClick={() => setQuantity((value) => Math.min(25, value + 1))} aria-label="Increase quantity"><Plus size={17} /></button>
                 </div>
-                <strong className="product-modal-line-total">{money(item.price * quantity)}</strong>
+                <strong className="product-modal-line-total">{money(currentPrice * quantity)}</strong>
               </div>
               <button type="button" className="product-note-toggle" aria-expanded={noteExpanded} onClick={() => setNoteExpanded((value) => !value)}>
                 {noteExpanded ? <ChevronDown size={16} /> : <Plus size={16} />}
@@ -1150,9 +1278,9 @@ function ProductModal({ item, orderMethod, tableNumber, tables, allowDelivery, o
               <span className="eyebrow eyebrow-dark">ORDER SUMMARY</span>
               <h2 id="product-modal-title">Almost yours.</h2>
               <div className="product-summary-card">
-                <img src={imageUrl(item.image)} alt="" loading="lazy" onError={handleImageError} />
-                <div><strong>{item.name} × {quantity}</strong><span>{money(item.price)} each</span></div>
-                <strong className="product-summary-price">{money(item.price * quantity)}</strong>
+                <img src={imageUrl(item.image)} alt="" loading="lazy" decoding="async" onError={handleImageError} />
+                <div><strong>{item.name} × {quantity}</strong><PriceTag price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} savedAmount={item.savedAmount} /></div>
+                <strong className="product-summary-price">{money(currentPrice * quantity)}</strong>
               </div>
               <div className="product-order-type"><span>Order type</span><strong>{orderMethod === "online" ? "Online delivery" : `Table ${tableNumber}`}</strong></div>
               {note.trim() && <p className="product-summary-note">Note: {note.trim()}</p>}
@@ -1179,10 +1307,10 @@ function ProductModal({ item, orderMethod, tableNumber, tables, allowDelivery, o
         <div className={`product-modal-footer ${confirming ? "product-modal-footer-confirming" : ""}`}>
           {!confirming ? <div className="product-modal-footer-actions">
             <button className="button button-dark product-modal-add" disabled={orderMethod === "dine_in" && !tableNumber} onClick={() => setConfirming(true)}>
-              Order Now · {money(item.price * quantity)} <ArrowRight size={16} />
+              Order Now · {money(currentPrice * quantity)} <ArrowRight size={16} />
             </button>
             <button className="button product-modal-add-secondary" disabled={orderMethod === "dine_in" && !tableNumber} onClick={() => onAdd(quantity, note)}>
-              Add to Bag · {money(item.price * quantity)}
+              Add to Bag · {money(currentPrice * quantity)}
             </button>
           </div> : <div className="product-modal-confirm-actions">
             <button className="button button-dark product-modal-add" disabled={placing || applyingCoupon || (orderMethod === "dine_in" && !tableNumber)} onClick={() => void onOrderNow(quantity, note, appliedCoupon?.code || "")}>
@@ -1198,6 +1326,7 @@ function ProductModal({ item, orderMethod, tableNumber, tables, allowDelivery, o
 
 function TableChatWidget({ tableNumber, notify }: { tableNumber: string; notify: (message: string, tone?: "success" | "error") => void }) {
   const [open, setOpen] = useState(false);
+  const [panelMounted, setPanelMounted] = useState(false);
   const [session, setSession] = useState<TableMessageSession | null>(null);
   const [messages, setMessages] = useState<OrderMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -1206,7 +1335,24 @@ function TableChatWidget({ tableNumber, notify }: { tableNumber: string; notify:
   const [sending, setSending] = useState(false);
   const [unread, setUnread] = useState(false);
   const dialogRef = useRef<HTMLElement | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const closeTimeoutRef = useRef<number | null>(null);
+
+  const closePanel = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus();
+    if (closeTimeoutRef.current !== null) window.clearTimeout(closeTimeoutRef.current);
+    const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 150;
+    closeTimeoutRef.current = window.setTimeout(() => {
+      setPanelMounted(false);
+      closeTimeoutRef.current = null;
+    }, delay);
+  }, []);
+
+  useEffect(() => () => {
+    if (closeTimeoutRef.current !== null) window.clearTimeout(closeTimeoutRef.current);
+  }, []);
 
   useEffect(() => {
     if (!open || session) return;
@@ -1244,38 +1390,34 @@ function TableChatWidget({ tableNumber, notify }: { tableNumber: string; notify:
 
   useEffect(() => {
     if (!open) return;
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)
+        || dialogRef.current?.contains(target)
+        || triggerRef.current?.contains(target)) return;
+      closePanel();
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setOpen(false);
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      if (!focusable?.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
+        closePanel();
       }
     };
-    document.body.style.overflow = "hidden";
-    closeButtonRef.current?.focus();
+    messageInputRef.current?.focus();
+    document.addEventListener("pointerdown", handlePointerDown, true);
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("pointerdown", handlePointerDown, true);
       window.removeEventListener("keydown", handleKeyDown);
-      if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, [open]);
+  }, [open, closePanel]);
+
+  useEffect(() => {
+    const textarea = messageInputRef.current;
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 112)}px`;
+  }, [draft, open]);
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1299,23 +1441,37 @@ function TableChatWidget({ tableNumber, notify }: { tableNumber: string; notify:
   };
 
   return <>
-    <button className={`table-chat-trigger ${unread ? "table-chat-unread" : ""}`} type="button" onClick={() => { setOpen(true); setUnread(false); }} aria-label={unread ? `Open new message from the cafe for Table ${tableNumber}` : `Message the cafe from Table ${tableNumber}`} aria-expanded={open}>
-      <MessageCircle size={16} /><span>Message</span>{unread && <i aria-hidden="true" />}
+    {panelMounted && <div className="table-chat-backdrop" aria-hidden="true" />}
+    <button ref={triggerRef} className={`table-chat-trigger ${unread ? "table-chat-unread" : ""}`} type="button" onClick={() => {
+      if (open) closePanel();
+      else {
+        if (closeTimeoutRef.current !== null) window.clearTimeout(closeTimeoutRef.current);
+        closeTimeoutRef.current = null;
+        setPanelMounted(true);
+        setOpen(true);
+        setUnread(false);
+      }
+    }} aria-label={open ? "Close Message us panel" : unread ? `Open new message from the cafe for Table ${tableNumber}` : `Message the cafe from Table ${tableNumber}`} aria-expanded={open} aria-controls="table-chat-panel">
+      <span className="table-chat-trigger-icon"><Coffee size={21} /></span><span className="table-chat-trigger-label">Message us</span>{unread && <i aria-hidden="true" />}
     </button>
-    {open && <div className="overlay modal-overlay table-chat-overlay" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
-      <section ref={dialogRef} className="table-chat-modal" role="dialog" aria-modal="true" aria-labelledby="table-chat-title">
-        <button ref={closeButtonRef} className="modal-close" type="button" onClick={() => setOpen(false)} aria-label="Close table messages"><X /></button>
-        <span className="eyebrow eyebrow-dark">TABLE {tableNumber}</span>
-        <h2 id="table-chat-title">Message the cafe</h2>
-        <p className="table-chat-note">Send a note without placing an order. Messages disappear when you refresh or leave this page.</p>
-        {loading && <p className="conversation-loading">Starting your conversation…</p>}
-        <ConversationMessages messages={messages} viewer="customer" />
-        <form className="order-message-form" onSubmit={send}>
+    {panelMounted && <div className="table-chat-panel-layer">
+      <section id="table-chat-panel" ref={dialogRef} className={`table-chat-modal ${open ? "table-chat-modal-open" : "table-chat-modal-closing"}`} role="dialog" aria-modal="false" aria-label="Message the cafe" aria-labelledby="table-chat-title" aria-hidden={!open} inert={!open}>
+        <div className="table-chat-panel-heading">
+          <span className="table-chat-brand-icon"><Coffee size={20} /></span>
+          <div><span className="table-chat-panel-kicker">SHAHI CAFE · TABLE {tableNumber}</span><h2 id="table-chat-title">A warm welcome.</h2></div>
+          <button className="table-chat-close" type="button" onClick={closePanel} aria-label="Close table messages"><X size={18} /></button>
+        </div>
+        <p className="table-chat-note">Need a hand? Send us a note — our cafe team is right here.</p>
+        <div className="table-chat-live-line"><span /> Direct line to our team</div>
+        {loading && <p className="conversation-loading" role="status">Opening your table conversation…</p>}
+        <ConversationMessages messages={messages} viewer="customer" emptyMessage="No messages yet. Send us a note and our team will be with you soon." />
+        <form className="order-message-form table-chat-compose" onSubmit={send}>
           <label className="visually-hidden" htmlFor="table-chat-message">Your message</label>
-          <textarea id="table-chat-message" value={draft} maxLength={1000} disabled={!session || loading} onChange={(event) => setDraft(event.target.value)} placeholder="How can we help?" />
-          <button type="submit" className="admin-action-button" disabled={!session || loading || sending || !draft.trim()}>{sending ? <span className="button-spinner" /> : <><Send size={14} /> Send</>}</button>
+          <textarea ref={messageInputRef} id="table-chat-message" rows={1} value={draft} maxLength={1000} readOnly={!session || loading} onChange={(event) => setDraft(event.target.value)} placeholder="Write your message…" />
+          <button type="submit" className="admin-action-button" aria-label="Send message" disabled={!session || loading || sending || !draft.trim()}>{sending ? <span className="button-spinner" /> : <Send size={17} />}</button>
         </form>
         {error && <p className="order-message-error" role="alert">{error}</p>}
+        <div className="table-chat-panel-footnote"><Coffee size={13} /> Thoughtful service, just a message away.</div>
       </section>
     </div>}
   </>;
@@ -1415,6 +1571,13 @@ function OrderStatusModal({ orderId, accessToken, tableNumber, order, statusErro
         </div>
         <div className="order-progress-labels"><span>Pending</span><span>Preparing</span><span>Ready</span></div>
       </div>
+      {order?.items?.length ? <section className="customer-order-items" aria-label="Order items and prices">
+        <h3>Your order</h3>
+        {order.items.map((item, index) => <div key={`${item.name}-${index}`}>
+          <span>{item.name} × {item.quantity}{item.discountLabel && <small>{item.discountLabel}</small>}</span>
+          <PriceTag price={item.originalPrice} finalPrice={item.chargedPrice} hasDiscount={item.chargedPrice < item.originalPrice} discountLabel={item.discountLabel} savedAmount={item.originalPrice - item.chargedPrice} />
+        </div>)}
+      </section> : null}
       <section className="order-conversation" aria-label="Messages with the cafe">
         <div className="order-conversation-heading"><h3>Message the cafe</h3><span>We’re here to help</span></div>
         <ConversationMessages messages={messages} viewer="customer" />
@@ -1435,8 +1598,8 @@ function OrderStatusHistory({ history }: { history: OrderStatusEvent[] }) {
   return <section className="order-status-history" aria-label="Order status history"><h3>Status updates</h3>{history.length ? <ol>{history.map((event, index) => <li key={`${event.changedAt}-${index}`}><strong>{event.status}</strong><time>{formatOrderTimestamp(event.changedAt)}</time></li>)}</ol> : <p>Earlier status timestamps are unavailable. New updates will appear here.</p>}</section>;
 }
 
-function ConversationMessages({ messages, viewer }: { messages: OrderMessage[]; viewer: "customer" | "admin" }) {
-  if (!messages.length) return <p className="conversation-empty">Messages about this order will appear here.</p>;
+function ConversationMessages({ messages, viewer, emptyMessage = "Messages about this order will appear here." }: { messages: OrderMessage[]; viewer: "customer" | "admin"; emptyMessage?: string }) {
+  if (!messages.length) return <p className="conversation-empty">{emptyMessage}</p>;
   return <div className="conversation-messages" aria-live="polite">{messages.map((message) => <article className={`conversation-message ${message.sender === viewer ? "conversation-message-own" : ""}`} key={message.id}><div><strong>{message.sender === "admin" ? "SHAHI CAFE" : viewer === "customer" ? "You" : "Guest"}</strong><time>{formatOrderTimestamp(message.createdAt)}</time></div><p>{message.content}</p></article>)}</div>;
 }
 
@@ -1467,7 +1630,10 @@ function AdminLogin({ notify, onLogin, onHome }: { notify: (message: string, ton
   return <div className="admin-login-screen"><button className="login-back" onClick={onHome}><ChevronLeft size={17} /> Back to the cafe</button><form className="login-card" onSubmit={login}><img src="/logo.png" alt="SHAHI CAFE" /><span className="eyebrow eyebrow-dark">THE BACK OF HOUSE</span><h1>Welcome back.</h1><p>Sign in to take care of today.</p><label>Email address<input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@shahicafe.com" /></label><label>Password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Your password" /></label><button className="button button-dark login-submit" disabled={submitting}>{submitting ? <span className="button-spinner" /> : <>Sign in securely <ArrowRight size={16} /></>}</button><small>Secure, staff-only access to SHAHI CAFE.</small></form><span className="login-footer">SHAHI CAFE · DHAKA</span></div>;
 }
 
-function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (message: string, tone?: "success" | "error") => void; onLogout: () => void }) {
+function AdminDashboard({ email, menuCategories, refreshMenuCategories, notify, onLogout }: {
+  email: string; menuCategories: MenuCategory[]; refreshMenuCategories: () => Promise<MenuCategory[]>;
+  notify: (message: string, tone?: "success" | "error") => void; onLogout: () => void;
+}) {
   const [section, setSection] = useState("Overview");
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [menu, setMenu] = useState<MenuItem[]>([]);
@@ -1476,6 +1642,8 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [search, setSearch] = useState("");
   const [menuModal, setMenuModal] = useState<MenuItem | "new" | null>(null);
+  const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [couponModal, setCouponModal] = useState<Coupon | "new" | null>(null);
   const [expenseModal, setExpenseModal] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -1483,6 +1651,33 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
   const [unreadOrderMessages, setUnreadOrderMessages] = useState<Set<string>>(new Set());
   const openMessageOrder = useRef<string | null>(null);
   const lastOrder = useRef("");
+  const menuItemTriggerRef = useRef<HTMLElement | null>(null);
+  const mobileNavToggleRef = useRef<HTMLButtonElement | null>(null);
+  const mobileNavRef = useRef<HTMLElement | null>(null);
+  const closeCategoryManager = useCallback(() => setCategoryManagerOpen(false), []);
+
+  useEffect(() => {
+    document.title = `${section} · Back Office | SHAHI CAFE`;
+  }, [section]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusFrame = window.requestAnimationFrame(() => mobileNavRef.current?.querySelector<HTMLButtonElement>("button")?.focus());
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setMobileNavOpen(false);
+      mobileNavToggleRef.current?.focus();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [mobileNavOpen]);
 
   const loadDashboard = useCallback(async (silent = false) => {
     try {
@@ -1575,12 +1770,15 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
   const switchSection = (next: string) => {
     if (next !== "Orders") openMessageOrder.current = null;
     setSection(next);
+    if (mobileNavOpen) mobileNavToggleRef.current?.focus();
+    setMobileNavOpen(false);
     if (["Menu", "Tables", "Finance", "Offers"].includes(next)) loadAdminData();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   return <div className="admin-shell">
-    <aside className="admin-sidebar">
+    {mobileNavOpen && <button className="admin-mobile-nav-backdrop" type="button" aria-label="Close admin navigation" onClick={() => { setMobileNavOpen(false); mobileNavToggleRef.current?.focus(); }} />}
+    <aside id="admin-navigation" ref={mobileNavRef} className={`admin-sidebar ${mobileNavOpen ? "admin-sidebar-open" : ""}`}>
       <div className="admin-brand"><img src="/logo.png" alt="SHAHI CAFE" /><span>BACK OFFICE<small>CAFE MANAGEMENT</small></span></div>
       <div className="admin-workspace"><span className="online-dot" />CAFE WORKSPACE <ChevronDown size={14} /></div>
       <span className="sidebar-label">WORKSPACE</span>
@@ -1597,10 +1795,10 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
         <AdminNavButton icon={<Settings2 size={17} />} label="Website Settings" active={section === "Website Settings"} onClick={() => switchSection("Website Settings")} />
       </nav>
       <div className="sidebar-note"><span><Sparkles size={15} /></span><strong>A small reminder</strong><p>Great hospitality is in all the little things.</p></div>
-      <div className="admin-profile"><span className="profile-avatar">{email.slice(0, 1).toUpperCase()}</span><div><strong>{email.split("@")[0]}</strong><small>Administrator</small></div><button onClick={handleLogout} title="Sign out"><LogOut size={17} /></button></div>
+      <div className="admin-profile"><span className="profile-avatar">{email.slice(0, 1).toUpperCase()}</span><div><strong>{email.split("@")[0]}</strong><small>Administrator</small></div><button onClick={handleLogout} title="Sign out" aria-label="Sign out"><LogOut size={17} /></button></div>
     </aside>
     <main className="admin-main">
-      <header className="admin-topbar"><div className="admin-crumb">SHAHI CAFE <ChevronRight size={13} /> <strong>{section}</strong></div><div className="admin-top-actions"><span className="live-status"><span /> LIVE</span><span className="admin-date">{new Date().toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</span><span className="admin-user-mini">{email.split("@")[0]}</span></div></header>
+      <header className="admin-topbar"><button ref={mobileNavToggleRef} className="admin-mobile-menu-toggle" type="button" aria-label="Open admin navigation" aria-expanded={mobileNavOpen} aria-controls="admin-navigation" onClick={() => setMobileNavOpen((open) => !open)}><Menu size={19} /></button><div className="admin-crumb">SHAHI CAFE <ChevronRight size={13} /> <strong>{section}</strong></div><div className="admin-top-actions"><span className="live-status"><span /> LIVE</span><span className="admin-date">{new Date().toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</span><span className="admin-user-mini">{email.split("@")[0]}</span></div></header>
       <div className="admin-content">
         {section === "Overview" && <OverviewSection dashboard={dashboard} busy={busy} onOrders={() => switchSection("Orders")} onStatus={changeStatus} />}
         {section === "Orders" && <OrdersSection
@@ -1610,7 +1808,18 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
           orderMessageTopic={messageChannels?.orderTopic || ""}
           onConversationChange={(orderId) => { openMessageOrder.current = orderId; if (orderId) markOrderMessagesRead(orderId); }}
         />}
-        {section === "Menu" && <MenuManagement menu={menu} search={search} onSearch={setSearch} onNew={() => setMenuModal("new")} onEdit={setMenuModal} onRefresh={loadAdminData} notify={notify} />}
+        {section === "Menu" && <MenuManagement
+          menu={menu}
+          categories={menuCategories}
+          search={search}
+          onSearch={setSearch}
+          onNew={(trigger) => { menuItemTriggerRef.current = trigger; setMenuModal("new"); }}
+          onEdit={(item, trigger) => { menuItemTriggerRef.current = trigger; setMenuModal(item); }}
+          onManageCategories={() => setCategoryManagerOpen(true)}
+          onRefresh={loadAdminData}
+          refreshCategories={refreshMenuCategories}
+          notify={notify}
+        />}
         {section === "Tables" && <TablesManagement tables={tables} onRefresh={loadAdminData} notify={notify} />}
         {section === "Offers" && <CouponManagement coupons={coupons} onNew={() => setCouponModal("new")} onEdit={setCouponModal} onRefresh={loadAdminData} notify={notify} />}
         {section === "Finance" && <FinanceManagement expenses={expenses} onNewExpense={() => setExpenseModal(true)} onRefresh={loadAdminData} notify={notify} />}
@@ -1621,14 +1830,23 @@ function AdminDashboard({ email, notify, onLogout }: { email: string; notify: (m
       </div>
       <TableChatInbox topic={messageChannels?.tableTopic || ""} notify={notify} visible={section === "Orders"} />
     </main>
-    {menuModal && <MenuItemModal item={menuModal === "new" ? null : menuModal} onClose={() => setMenuModal(null)} onSaved={async () => { setMenuModal(null); await loadAdminData(); notify("Menu saved. It’s live on the customer menu."); }} notify={notify} />}
+    {menuModal && <MenuItemModal
+      item={menuModal === "new" ? null : menuModal}
+      categories={menuCategories}
+      refreshCategories={refreshMenuCategories}
+      returnFocusRef={menuItemTriggerRef}
+      onClose={() => setMenuModal(null)}
+      onSaved={async () => { setMenuModal(null); await loadAdminData(); await refreshMenuCategories(); notify("Menu saved. It’s live on the customer menu."); }}
+      notify={notify}
+    />}
+    {categoryManagerOpen && <MenuCategoryManager categories={menuCategories} refreshCategories={refreshMenuCategories} notify={notify} onClose={closeCategoryManager} />}
     {couponModal && <CouponModal coupon={couponModal === "new" ? null : couponModal} onClose={() => setCouponModal(null)} onSaved={async () => { setCouponModal(null); await loadAdminData(); notify("Offer saved."); }} notify={notify} />}
     {expenseModal && <ExpenseModal onClose={() => setExpenseModal(false)} onSaved={async () => { setExpenseModal(false); await loadAdminData(); notify("Expense recorded."); }} notify={notify} />}
   </div>;
 }
 
 function AdminNavButton({ icon, label, active, badge, onClick }: { icon: React.ReactNode; label: string; active: boolean; badge?: number; onClick: () => void }) {
-  return <button className={`admin-nav-button ${active ? "admin-nav-active" : ""}`} aria-label={label} title={label} onClick={onClick}>{icon}<span>{label}</span>{Boolean(badge) && <b>{badge}</b>}</button>;
+  return <button className={`admin-nav-button ${active ? "admin-nav-active" : ""}`} aria-label={label} aria-current={active ? "page" : undefined} title={label} onClick={onClick}>{icon}<span>{label}</span>{Boolean(badge) && <b>{badge}</b>}</button>;
 }
 
 function OverviewSection({ dashboard, busy, onOrders, onStatus }: { dashboard: DashboardData | null; busy: boolean; onOrders: () => void; onStatus: (order: Order, status: string) => void }) {
@@ -1685,7 +1903,7 @@ function OrderTable({ orders, onStatus, onMessages, compact = false }: { orders:
           {order.orderType === "online" && <div className="order-delivery-info">
             {order.customerPhone && <a className="order-delivery-phone" href={`tel:${order.customerPhone}`}><Phone size={12} /> {order.customerPhone}</a>}
             <span><MapPin size={12} /> {order.deliveryArea && <strong>{order.deliveryArea}: </strong>}{order.deliveryAddress || "Address not provided"}</span>
-            {mapUrl && <a className="order-map-link" href={mapUrl} target="_blank" rel="noreferrer">Open map <ArrowRight size={11} /></a>}
+            {mapUrl && <a className="order-map-link" href={mapUrl} target="_blank" rel="noopener noreferrer">Open map <ArrowRight size={11} /></a>}
           </div>}
           {order.instructions && <small className="order-instructions" title={order.instructions}>✦ {order.instructions}</small>}
         </td>
@@ -1897,37 +2115,317 @@ function EmptyState({ title, text }: { title: string; text: string }) {
   return <div className="admin-empty"><span><Coffee size={19} /></span><strong>{title}</strong><p>{text}</p></div>;
 }
 
-function MenuManagement({ menu, search, onSearch, onNew, onEdit, onRefresh, notify }: {
-  menu: MenuItem[]; search: string; onSearch: (value: string) => void; onNew: () => void; onEdit: (item: MenuItem) => void; onRefresh: () => Promise<void>; notify: (message: string, tone?: "success" | "error") => void;
+function MenuManagement({ menu, categories, search, onSearch, onNew, onEdit, onManageCategories, onRefresh, refreshCategories, notify }: {
+  menu: MenuItem[]; categories: MenuCategory[]; search: string; onSearch: (value: string) => void;
+  onNew: (trigger: HTMLButtonElement) => void; onEdit: (item: MenuItem, trigger: HTMLButtonElement) => void;
+  onManageCategories: () => void; onRefresh: () => Promise<void>; refreshCategories: () => Promise<MenuCategory[]>;
+  notify: (message: string, tone?: "success" | "error") => void;
 }) {
-  const filtered = menu.filter((item) => item.name.toLowerCase().includes(search.toLowerCase()));
+  const [categoryFilter, setCategoryFilter] = useState("All");
+  useEffect(() => {
+    if (categoryFilter !== "All" && !categories.some((category) => category.name === categoryFilter)) setCategoryFilter("All");
+  }, [categories, categoryFilter]);
+  const filtered = menu.filter((item) =>
+    (categoryFilter === "All" || item.category.toLowerCase() === categoryFilter.toLowerCase())
+    && item.name.toLowerCase().includes(search.toLowerCase()),
+  );
   const toggleAvailability = async (item: MenuItem) => {
     try {
       await api(`/api/admin/menu/${item.id}`, json("PATCH", { ...item, featured: Boolean(item.featured), available: !item.available }));
       await onRefresh();
+      await refreshCategories();
       notify(`${item.name} is now ${item.available ? "unavailable" : "available"}.`);
     } catch (error) { notify(error instanceof Error ? error.message : "Could not update item.", "error"); }
   };
-  return <div className="admin-page"><div className="admin-page-heading"><div><span className="eyebrow">A MENU MADE WITH CARE</span><h1>Menu <em>studio.</em></h1><p>Keep the good things current. Changes go live on the customer menu.</p></div><button className="admin-action-button" onClick={onNew}><Plus size={16} /> Add a menu item</button></div><div className="management-toolbar"><label className="admin-search"><Search size={16} /><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Find something..." /></label><span>{menu.length} items · {menu.filter((item) => item.available).length} available</span></div><div className="admin-menu-grid">{filtered.map((item) => <article className={`admin-menu-card ${!item.available ? "item-unavailable" : ""}`} key={item.id}><img src={imageUrl(item.image)} alt={item.name} loading="lazy" onError={handleImageError} /><div className="admin-menu-info"><div className="admin-menu-meta"><span>{item.category}</span><button className={`availability-toggle ${item.available ? "is-available" : ""}`} onClick={() => toggleAvailability(item)} aria-label={`Mark ${item.name} ${item.available ? "unavailable" : "available"}`}>{item.available ? "Available" : "Paused"}</button></div><h3>{item.name}</h3><p>{item.description}</p><div className="admin-menu-card-bottom"><strong>{money(item.price)}</strong><div><button onClick={() => onEdit(item)} aria-label={`Edit ${item.name}`}><Settings2 size={15} /></button></div></div></div></article>)}</div></div>;
+  return <div className="admin-page">
+    <div className="admin-page-heading">
+      <div><span className="eyebrow">A MENU MADE WITH CARE</span><h1>Menu <em>studio.</em></h1><p>Keep the good things current. Changes go live on the customer menu.</p></div>
+      <div className="admin-heading-actions menu-studio-actions">
+        <button className="admin-secondary-button" type="button" onClick={onManageCategories}><Tag size={15} /> Manage categories</button>
+        <button className="admin-action-button" type="button" onClick={(event) => onNew(event.currentTarget)}><Plus size={16} /> Add a menu item</button>
+      </div>
+    </div>
+    <div className="management-toolbar"><label className="admin-search"><Search size={16} /><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Find something..." /></label><span>{menu.length} items · {menu.filter((item) => item.available).length} available</span></div>
+    <div className="menu-category-filters" role="group" aria-label="Filter menu items by category">
+      <button type="button" className={categoryFilter === "All" ? "menu-category-filter-active" : ""} onClick={() => setCategoryFilter("All")}>All <span>{menu.length}</span></button>
+      {categories.map((category) => <button type="button" key={category.id} className={categoryFilter === category.name ? "menu-category-filter-active" : ""} onClick={() => setCategoryFilter(category.name)}>{category.name} <span>{category.itemCount}</span></button>)}
+    </div>
+    {filtered.length ? <div className="admin-menu-grid">{filtered.map((item) => <article className={`admin-menu-card ${!item.available ? "item-unavailable" : ""}`} key={item.id}><img src={imageUrl(item.image)} alt={item.name} loading="lazy" decoding="async" onError={handleImageError} /><div className="admin-menu-info"><div className="admin-menu-meta"><span>{item.category}</span><button className={`availability-toggle ${item.available ? "is-available" : ""}`} onClick={() => toggleAvailability(item)} aria-label={`Mark ${item.name} ${item.available ? "unavailable" : "available"}`}>{item.available ? "Available" : "Paused"}</button></div><h3>{item.name}</h3><p>{item.description}</p><div className="admin-menu-card-bottom"><PriceTag price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} /><div>{item.hasDiscount && <DiscountBadge className="admin-discount-badge" label={item.discountType === "percent" ? `-${item.discountValue}%` : `-৳${item.discountValue}`} />}<button onClick={(event) => onEdit(item, event.currentTarget)} aria-label={`Edit ${item.name}`}><Settings2 size={15} /></button></div></div></div></article>)}</div> : <div className="admin-empty-state"><Search size={22} /><strong>No menu items match</strong><span>Try another category or search term.</span></div>}
+  </div>;
 }
 
-function MenuItemModal({ item, onClose, onSaved, notify }: { item: MenuItem | null; onClose: () => void; onSaved: () => Promise<void>; notify: (message: string, tone?: "success" | "error") => void }) {
+function MenuCategoryManager({ categories, refreshCategories, notify, onClose }: {
+  categories: MenuCategory[]; refreshCategories: () => Promise<MenuCategory[]>;
+  notify: (message: string, tone?: "success" | "error") => void; onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<MenuCategory | null>(null);
+  const [blockedDelete, setBlockedDelete] = useState<MenuCategory | null>(null);
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const initialFocusRef = useRef<HTMLInputElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const pendingDeleteRef = useRef(pendingDelete);
+  const blockedDeleteRef = useRef(blockedDelete);
+  onCloseRef.current = onClose;
+  pendingDeleteRef.current = pendingDelete;
+  blockedDeleteRef.current = blockedDelete;
+
+  useEffect(() => {
+    let active = true;
+    void refreshCategories()
+      .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : "Unable to load categories."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [refreshCategories]);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    document.body.style.overflow = "hidden";
+    const focusInitial = window.requestAnimationFrame(() => initialFocusRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (pendingDeleteRef.current || blockedDeleteRef.current) {
+          setPendingDelete(null);
+          setBlockedDelete(null);
+        } else onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex='-1'])"));
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(focusInitial);
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      previousFocus?.focus();
+    };
+  }, []);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return setError("Enter a category name.");
+    if (trimmed.length > 30) return setError("Category names must be 30 characters or fewer.");
+    if (categories.some((category) => category.name.toLowerCase() === trimmed.toLowerCase())) return setError("That category already exists.");
+    setSubmitting(true);
+    setError("");
+    try {
+      await api<MenuCategory>("/api/admin/menu/categories", json("POST", { name: trimmed }));
+      await refreshCategories();
+      setName("");
+      notify(`Category “${trimmed}” added.`);
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Unable to add category.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const remove = async () => {
+    if (!pendingDelete) return;
+    setDeletingId(pendingDelete.id);
+    setError("");
+    try {
+      await api(`/api/admin/menu/categories/${pendingDelete.id}`, json("DELETE"));
+      await refreshCategories();
+      notify(`Category “${pendingDelete.name}” deleted.`);
+      setPendingDelete(null);
+    } catch (deleteError) {
+      const message = deleteError instanceof Error ? deleteError.message : "Unable to delete category.";
+      setError(message);
+      notify(message, "error");
+      setPendingDelete(null);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return createPortal(<div className="overlay menu-category-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section ref={dialogRef} className="menu-category-dialog" role="dialog" aria-modal="true" aria-labelledby="menu-category-title">
+      <header className="menu-category-header"><div><span className="eyebrow eyebrow-dark">MENU STUDIO</span><h2 id="menu-category-title">Manage categories</h2></div><button type="button" className="modal-close" onClick={onClose} aria-label="Close category manager"><X /></button></header>
+      <form className="menu-category-form" onSubmit={(event) => { void submit(event); }}>
+        <label htmlFor="new-menu-category">Add category</label>
+        <div><input ref={initialFocusRef} id="new-menu-category" value={name} maxLength={30} onChange={(event) => { setName(event.target.value); setError(""); }} placeholder="e.g. Brunch" autoComplete="off" /><button className="admin-action-button" type="submit" disabled={submitting}>{submitting ? <span className="button-spinner" /> : <Plus size={15} />} Add category</button></div>
+      </form>
+      {error && <p className="menu-category-error" role="alert">{error}</p>}
+      {pendingDelete ? <div className="menu-category-confirmation" role="alertdialog" aria-labelledby="category-delete-title" aria-describedby="category-delete-message">
+        <strong id="category-delete-title">Delete category?</strong><p id="category-delete-message">Delete “{pendingDelete.name}”? This cannot be undone.</p>
+        <div><button className="admin-secondary-button" type="button" onClick={() => setPendingDelete(null)}>Cancel</button><button className="admin-danger-button" type="button" onClick={() => { void remove(); }} disabled={deletingId === pendingDelete.id}>{deletingId === pendingDelete.id ? "Deleting…" : "Delete category"}</button></div>
+      </div> : blockedDelete ? <div className="menu-category-confirmation" role="alertdialog" aria-labelledby="category-block-title" aria-describedby="category-block-message">
+        <strong id="category-block-title">Category is in use</strong><p id="category-block-message">{blockedDelete.itemCount} {blockedDelete.itemCount === 1 ? "item uses" : "items use"} “{blockedDelete.name}”. Move or delete those items first.</p>
+        <div><button className="admin-secondary-button" type="button" onClick={() => setBlockedDelete(null)}>Close</button></div>
+      </div> : loading ? <div className="menu-category-loading" aria-label="Loading categories"><span className="button-spinner" /> Loading categories…</div>
+        : categories.length ? <ul className="menu-category-list">{categories.map((category) => <li className="menu-category-row" key={category.id}><span><strong>{category.name}</strong><small>{category.itemCount} {category.itemCount === 1 ? "item" : "items"}</small></span><button className="admin-danger-icon-button" type="button" aria-label={`Delete ${category.name}`} onClick={() => { setError(""); if (category.itemCount) setBlockedDelete(category); else setPendingDelete(category); }}><Trash2 size={16} /></button></li>)}</ul>
+        : <div className="menu-category-empty"><Tag size={20} /><strong>No categories yet</strong><span>Add one to organize your menu.</span></div>}
+    </section>
+  </div>, document.body);
+}
+
+function MenuItemModal({ item, categories, refreshCategories, returnFocusRef, onClose, onSaved, notify }: {
+  item: MenuItem | null; categories: MenuCategory[]; refreshCategories: () => Promise<MenuCategory[]>;
+  returnFocusRef: React.RefObject<HTMLElement | null>; onClose: () => void; onSaved: () => Promise<void>;
+  notify: (message: string, tone?: "success" | "error") => void;
+}) {
+  const defaultCategory = item
+    ? categories.find((value) => value.name === item.category)?.name
+      || categories.find((value) => value.name.toLowerCase() === item.category.toLowerCase())?.name
+      || item.category
+    : categories[0]?.name || "Coffee";
   const [name, setName] = useState(item?.name || "");
-  const [category, setCategory] = useState(item?.category || "Coffee");
+  const [category, setCategory] = useState(defaultCategory);
   const [description, setDescription] = useState(item?.description || "");
   const [price, setPrice] = useState(item?.price ?? "");
   const [unitCost, setUnitCost] = useState(item?.unitCost ?? "");
+  const [discountType, setDiscountType] = useState<"percent" | "fixed">(item?.discountType || "percent");
+  const [discountValue, setDiscountValue] = useState(item?.discountValue ? String(item.discountValue) : "");
+  const [discountStartsAt, setDiscountStartsAt] = useState(toDateTimeLocal(item?.discountStartsAt));
+  const [discountEndsAt, setDiscountEndsAt] = useState(toDateTimeLocal(item?.discountEndsAt));
   const [image, setImage] = useState(item?.image || "");
   const [featured, setFeatured] = useState(Boolean(item?.featured));
   const [available, setAvailable] = useState(item ? Boolean(item.available) : true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [quickCategoryOpen, setQuickCategoryOpen] = useState(false);
+  const [quickCategoryName, setQuickCategoryName] = useState("");
+  const [quickCategoryError, setQuickCategoryError] = useState("");
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [touchedFields, setTouchedFields] = useState({ name: false, price: false });
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  const dialogRef = useRef<HTMLFormElement | null>(null);
+  const initialFocusRef = useRef<HTMLInputElement | null>(null);
+  const initialValuesRef = useRef(JSON.stringify({
+    name: item?.name || "", category: defaultCategory, description: item?.description || "",
+    price: item?.price ?? "", unitCost: item?.unitCost ?? "", discountType: item?.discountType || "percent",
+    discountValue: item?.discountValue ? String(item.discountValue) : "",
+    discountStartsAt: toDateTimeLocal(item?.discountStartsAt), discountEndsAt: toDateTimeLocal(item?.discountEndsAt),
+    image: item?.image || "", featured: Boolean(item?.featured), available: item ? Boolean(item.available) : true, quickCategoryName: "",
+  }));
+  const onCloseRef = useRef(onClose);
+  const confirmingCloseRef = useRef(confirmingClose);
+  const keepEditingRef = useRef<HTMLButtonElement | null>(null);
+  onCloseRef.current = onClose;
+  confirmingCloseRef.current = confirmingClose;
+  const discountAmount = Number(discountValue);
+  const numericPrice = Number(price);
+  const hasDiscount = Number.isSafeInteger(discountAmount) && discountAmount > 0;
+  const currentValues = {
+    name, category, description, price, unitCost, discountType, discountValue,
+    discountStartsAt, discountEndsAt, image, featured, available, quickCategoryName,
+  };
+  const hasUnsavedChanges = JSON.stringify(currentValues) !== initialValuesRef.current;
+  const categoryExists = categories.some((value) => value.name.toLowerCase() === category.toLowerCase());
+  const priceIsValid = price !== "" && Number.isSafeInteger(numericPrice) && numericPrice >= 0 && numericPrice <= 1000000000;
+  const unitCostIsValid = unitCost === "" || Number.isSafeInteger(Number(unitCost)) && Number(unitCost) >= 0 && Number(unitCost) <= 1000000000;
+  const discountedPrice = hasDiscount && Number.isSafeInteger(numericPrice)
+    ? discountType === "percent" ? Math.round(numericPrice * (100 - discountAmount) / 100) : Math.max(0, numericPrice - discountAmount)
+    : numericPrice;
+  let discountError = "";
+  if (discountValue.trim() && (!Number.isSafeInteger(discountAmount) || discountAmount < 0)) {
+    discountError = "Enter a whole discount value.";
+  } else if (hasDiscount && (!Number.isSafeInteger(numericPrice) || numericPrice <= 0)) {
+    discountError = "Enter a valid price before setting a discount.";
+  } else if (hasDiscount && discountType === "percent" && (discountAmount < 1 || discountAmount > 99)) {
+    discountError = "Percent discounts must be from 1% to 99%.";
+  } else if (hasDiscount && discountType === "fixed" && discountAmount >= numericPrice) {
+    discountError = "Fixed discounts must be less than the menu price.";
+  } else if (discountStartsAt && discountEndsAt && Date.parse(discountEndsAt) < Date.parse(discountStartsAt)) {
+    discountError = "The end date must be after the start date.";
+  }
+  const previewSavings = Math.max(0, numericPrice - discountedPrice);
+  const formIsValid = Boolean(name.trim()) && categoryExists && priceIsValid && unitCostIsValid && !discountError;
+  const requestClose = () => {
+    if (saving || uploading) return;
+    if (hasUnsavedChanges) setConfirmingClose(true);
+    else onCloseRef.current();
+  };
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    document.body.style.overflow = "hidden";
+    const focusFrame = window.requestAnimationFrame(() => initialFocusRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (confirmingCloseRef.current) setConfirmingClose(false);
+        else requestCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      if (confirmingCloseRef.current) {
+        const confirmButtons = dialogRef.current.querySelectorAll<HTMLButtonElement>(".menu-item-confirm-dialog button:not(:disabled)");
+        if (confirmButtons.length) {
+          const firstConfirmButton = confirmButtons[0];
+          const lastConfirmButton = confirmButtons[confirmButtons.length - 1];
+          if (event.shiftKey && document.activeElement === firstConfirmButton) {
+            event.preventDefault();
+            lastConfirmButton.focus();
+          } else if (!event.shiftKey && document.activeElement === lastConfirmButton) {
+            event.preventDefault();
+            firstConfirmButton.focus();
+          }
+          return;
+        }
+      }
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])"));
+      const listbox = document.getElementById("menu-category-listbox");
+      if (listbox && !dialogRef.current.contains(listbox)) focusable.push(listbox);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      if (returnFocusRef.current?.isConnected) returnFocusRef.current.focus();
+      else previousFocus?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!confirmingClose) return;
+    const frame = window.requestAnimationFrame(() => keepEditingRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [confirmingClose]);
+
   const uploadImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      notify("Choose an image smaller than 5 MB.", "error");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      notify("Choose a JPEG, PNG, or WebP image.", "error");
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      notify("Choose an image smaller than 4 MB.", "error");
       return;
     }
     const formData = new FormData();
@@ -1945,14 +2443,197 @@ function MenuItemModal({ item, onClose, onSaved, notify }: { item: MenuItem | nu
   };
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
+    setSubmitAttempted(true);
+    if (!formIsValid || saving || uploading) return;
     setSaving(true);
     try {
-      await api(item ? `/api/admin/menu/${item.id}` : "/api/admin/menu", json(item ? "PATCH" : "POST", { name, category, description, price: Number(price), unitCost: unitCost === "" ? null : Number(unitCost), image, featured, available }));
+      await api(item ? `/api/admin/menu/${item.id}` : "/api/admin/menu", json(item ? "PATCH" : "POST", {
+        name, category, description, price: Number(price), unitCost: unitCost === "" ? null : Number(unitCost),
+        discountType: hasDiscount ? discountType : null,
+        discountValue: hasDiscount ? discountAmount : 0,
+        discountStartsAt: hasDiscount ? toIsoDateTime(discountStartsAt) : null,
+        discountEndsAt: hasDiscount ? toIsoDateTime(discountEndsAt) : null,
+        image, featured, available,
+      }));
       await onSaved();
     } catch (error) { notify(error instanceof Error ? error.message : "Could not save this item.", "error"); }
     finally { setSaving(false); }
   };
-  return <div className="overlay modal-overlay"><form className="admin-form-modal" onSubmit={save}><button type="button" className="modal-close" onClick={onClose} aria-label="Close form"><X /></button><span className="eyebrow eyebrow-dark">{item ? "A SMALL MENU UPDATE" : "SOMETHING NEW FOR THE MENU"}</span><h2>{item ? "Edit this favorite." : "Add a new favorite."}</h2><div className="admin-form-grid"><label>Item name<input required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Shahi iced latte" /></label><label>Category<select value={category} onChange={(event) => setCategory(event.target.value)}>{["Coffee", "Food", "Snacks & Desserts"].map((value) => <option key={value}>{value}</option>)}</select></label>  <label>Price (BDT) <small>REQUIRED</small><input required type="number" min="0" step="1" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="Enter price in BDT" /></label><label>Unit cost (BDT) <small>OPTIONAL · FOR FUTURE ORDERS</small><input type="number" min="0" step="1" value={unitCost} onChange={(event) => setUnitCost(event.target.value)} placeholder="Not recorded" /></label><label>Photo URL<input maxLength={500} value={image} onChange={(event) => setImage(event.target.value)} placeholder="https://... or Unsplash photo ID" /></label><label>Upload a photo<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading} onChange={uploadImage} />{uploading && <small className="upload-progress">Uploading image…</small>}</label><label className="form-span-2">Description<textarea maxLength={300} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What makes it special?" /></label></div><div className="form-switches"><label><input type="checkbox" checked={featured} onChange={(event) => setFeatured(event.target.checked)} /> Customer favorite</label><label><input type="checkbox" checked={available} onChange={(event) => setAvailable(event.target.checked)} /> Available to order</label></div><div className="admin-modal-actions"><button type="button" className="admin-cancel" onClick={onClose}>Cancel</button><button className="admin-action-button" disabled={saving || uploading}>{saving ? "Saving..." : item ? "Save changes" : "Add to menu"} <ArrowRight size={15} /></button></div></form></div>;
+  const createQuickCategory = async () => {
+    const trimmed = quickCategoryName.trim();
+    if (!trimmed) return setQuickCategoryError("Enter a category name.");
+    if (trimmed.length > 30) return setQuickCategoryError("Category names must be 30 characters or fewer.");
+    if (categories.some((value) => value.name.toLowerCase() === trimmed.toLowerCase())) return setQuickCategoryError("That category already exists.");
+    setCreatingCategory(true);
+    setQuickCategoryError("");
+    try {
+      const created = await api<MenuCategory>("/api/admin/menu/categories", json("POST", { name: trimmed }));
+      await refreshCategories();
+      setCategory(created.name);
+      setQuickCategoryName("");
+      setQuickCategoryOpen(false);
+      notify(`Category “${created.name}” added.`);
+    } catch (error) {
+      setQuickCategoryError(error instanceof Error ? error.message : "Unable to add category.");
+    } finally {
+      setCreatingCategory(false);
+    }
+  };
+
+  return createPortal(<div className="overlay modal-overlay menu-item-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
+    <form ref={dialogRef} className="admin-form-modal menu-item-modal" onSubmit={(event) => { void save(event); }} role="dialog" aria-modal="true" aria-labelledby="menu-item-modal-title">
+      <header className="admin-form-header"><div><span className="eyebrow eyebrow-dark">{item ? "A SMALL MENU UPDATE" : "SOMETHING NEW FOR THE MENU"}</span><h2 id="menu-item-modal-title">{item ? "Edit this favorite." : "Add a new favorite."}</h2></div><button type="button" className="modal-close" onClick={requestClose} aria-label="Close form"><X /></button></header>
+      <div className="admin-form-body">
+        <div className="admin-form-grid">
+          <label>Item name<input ref={initialFocusRef} required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} onBlur={() => setTouchedFields((current) => ({ ...current, name: true }))} placeholder="e.g. Shahi iced latte" aria-invalid={Boolean((submitAttempted || touchedFields.name) && !name.trim())} />{(submitAttempted || touchedFields.name) && !name.trim() && <small className="menu-item-field-error">Enter an item name.</small>}</label>
+          <div className="menu-item-category-field"><span>Category</span><MenuCategorySelect categories={categories} value={category} onChange={setCategory} />
+            <button type="button" className="menu-quick-category-trigger" onClick={() => { setQuickCategoryOpen((open) => !open); setQuickCategoryError(""); }}>+ New category</button>
+            {quickCategoryOpen && <div className="menu-quick-category"><input aria-label="New category name" value={quickCategoryName} maxLength={30} onChange={(event) => { setQuickCategoryName(event.target.value); setQuickCategoryError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void createQuickCategory(); } }} placeholder="Category name" /><button className="admin-action-button" type="button" disabled={creatingCategory} onClick={() => { void createQuickCategory(); }}>{creatingCategory ? "Adding…" : "Add"}</button></div>}
+            {quickCategoryError && <small className="menu-item-field-error" role="alert">{quickCategoryError}</small>}
+            {!categoryExists && <small className="menu-item-field-error" role="alert">Choose an existing category.</small>}
+          </div>
+          <label>Price (BDT) <small>REQUIRED</small><input required type="number" inputMode="numeric" min="0" max="1000000000" step="1" value={price} onChange={(event) => setPrice(event.target.value)} onBlur={() => setTouchedFields((current) => ({ ...current, price: true }))} placeholder="Enter price in BDT" aria-invalid={Boolean((submitAttempted || touchedFields.price) && !priceIsValid)} />{(submitAttempted || touchedFields.price) && !priceIsValid && <small className="menu-item-field-error">Enter a whole price from 0 to 1,000,000,000.</small>}</label>
+          <label>Unit cost (BDT) <small>OPTIONAL · FOR FUTURE ORDERS</small><input type="number" inputMode="numeric" min="0" max="1000000000" step="1" value={unitCost} onChange={(event) => setUnitCost(event.target.value)} placeholder="Not recorded" aria-invalid={!unitCostIsValid} />{!unitCostIsValid && <small className="menu-item-field-error">Enter a whole unit cost from 0 to 1,000,000,000.</small>}</label>
+          <section className="menu-discount-section form-span-2" aria-labelledby="menu-discount-heading">
+            <div className="menu-discount-heading"><strong id="menu-discount-heading">Discount (optional)</strong>
+              {item && item.discountValue ? <button type="button" className="menu-discount-remove" onClick={() => { setDiscountValue(""); setDiscountStartsAt(""); setDiscountEndsAt(""); }}>Remove discount</button> : null}
+            </div>
+            <div className="menu-discount-controls">
+              <div className="menu-discount-type" role="group" aria-label="Discount type">
+                <button type="button" className={discountType === "percent" ? "is-selected" : ""} aria-pressed={discountType === "percent"} onClick={() => setDiscountType("percent")}>Percent (%)</button>
+                <button type="button" className={discountType === "fixed" ? "is-selected" : ""} aria-pressed={discountType === "fixed"} onClick={() => setDiscountType("fixed")}>Fixed amount (৳)</button>
+              </div>
+              <label>Discount value<input type="number" inputMode="numeric" min={discountType === "percent" ? 1 : 0} max={discountType === "percent" ? 99 : 1000000000} step="1" value={discountValue} onChange={(event) => setDiscountValue(event.target.value)} placeholder={discountType === "percent" ? "e.g. 10" : "e.g. 50"} /></label>
+            </div>
+            {discountType === "percent" && <div className="menu-discount-presets" aria-label="Quick discount values">{[5, 10, 15, 20, 25].map((value) => <button type="button" key={value} onClick={() => setDiscountValue(String(value))}>{value}%</button>)}</div>}
+            <details className="menu-discount-schedule">
+              <summary>Schedule (optional)</summary>
+              <div><label>Starts<input type="datetime-local" value={discountStartsAt} onChange={(event) => setDiscountStartsAt(event.target.value)} /></label><label>Ends<input type="datetime-local" value={discountEndsAt} onChange={(event) => setDiscountEndsAt(event.target.value)} /></label></div>
+            </details>
+            {price === "" ? <p className="menu-discount-preview">Enter a price to preview</p> : hasDiscount && !discountError
+              ? <div className="menu-discount-preview"><PriceTag price={numericPrice} finalPrice={discountedPrice} hasDiscount={discountedPrice < numericPrice} discountLabel={discountType === "percent" ? `${discountAmount}% OFF` : `৳${discountAmount} OFF`} savedAmount={previewSavings} /> <span>You save {money(previewSavings)}{discountType === "percent" ? ` (${discountAmount}%)` : ""}</span></div>
+              : null}
+            {hasDiscount && Number.isFinite(Number(unitCost)) && unitCost !== "" && discountedPrice < Number(unitCost) && <p className="menu-discount-warning" role="status">Selling below cost, profit will be negative.</p>}
+            {discountError && <p className="menu-discount-error" role="alert">{discountError}</p>}
+          </section>
+          <label>Photo URL<input type="text" maxLength={500} value={image} onChange={(event) => setImage(event.target.value)} placeholder="https://... or Unsplash photo ID" /></label>
+          <label>Upload a photo<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading} onChange={uploadImage} />{uploading && <small className="upload-progress">Uploading image…</small>}</label>
+          <label className="form-span-2">Description<textarea maxLength={300} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What makes it special?" /></label>
+        </div>
+        <div className="form-switches"><label><input type="checkbox" checked={featured} onChange={(event) => setFeatured(event.target.checked)} /> Customer favorite</label><label><input type="checkbox" checked={available} onChange={(event) => setAvailable(event.target.checked)} /> Available to order</label></div>
+      </div>
+      <footer className="admin-modal-actions"><button type="button" className="admin-cancel" onClick={requestClose}>Cancel</button><button className="admin-action-button" disabled={!formIsValid || saving || uploading}>{saving ? "Saving..." : item ? "Save changes" : "Add to menu"} <ArrowRight size={15} /></button></footer>
+      {confirmingClose && <div className="menu-item-confirm-overlay"><section className="menu-item-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="menu-item-discard-title"><strong id="menu-item-discard-title">Discard unsaved changes?</strong><p>Your edits will be lost if you close this form.</p><div><button ref={keepEditingRef} type="button" className="admin-secondary-button" onClick={() => setConfirmingClose(false)}>Keep editing</button><button type="button" className="admin-danger-button" onClick={() => onCloseRef.current()}>Discard changes</button></div></section></div>}
+    </form>
+  </div>, document.body);
+}
+
+function MenuCategorySelect({ categories, value, onChange }: { categories: MenuCategory[]; value: string; onChange: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(Math.max(0, categories.findIndex((category) => category.name === value)));
+  const [position, setPosition] = useState({ left: 0, top: 0, width: 0, maxHeight: 240 });
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
+  const currentIndex = categories.findIndex((category) => category.name === value);
+  const updatePosition = () => {
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const gap = 8;
+    const below = window.innerHeight - rect.bottom - gap;
+    const above = rect.top - gap;
+    const expectedHeight = Math.min(240, Math.max(40, categories.length * 42));
+    const openAbove = below < expectedHeight && above > below;
+    const maxHeight = Math.max(80, Math.min(240, openAbove ? above : below));
+    const height = Math.min(expectedHeight, maxHeight);
+    const width = Math.min(rect.width, window.innerWidth - gap * 2);
+    setPosition({
+      left: Math.max(gap, Math.min(rect.left, window.innerWidth - width - gap)),
+      top: openAbove ? Math.max(gap, rect.top - height - 4) : Math.min(window.innerHeight - height - gap, rect.bottom + 4),
+      width,
+      maxHeight,
+    });
+  };
+  const openList = () => {
+    updatePosition();
+    setActiveIndex(Math.max(0, currentIndex));
+    setOpen(true);
+  };
+  const choose = (index: number) => {
+    const selected = categories[index];
+    if (!selected) return;
+    onChange(selected.name);
+    setOpen(false);
+    buttonRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    updatePosition();
+    listboxRef.current?.focus();
+    const closeOutside = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !buttonRef.current?.contains(target) && !listboxRef.current?.contains(target)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        event.preventDefault();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    listboxRef.current?.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+      listboxRef.current?.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [open, categories.length]);
+
+  const handleListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      setActiveIndex((index) => (index + direction + categories.length) % categories.length);
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      setActiveIndex(event.key === "Home" ? 0 : categories.length - 1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      choose(activeIndex);
+    } else if (event.key === "Tab") {
+      setOpen(false);
+      buttonRef.current?.focus();
+    }
+  };
+  return <div className="menu-category-select">
+    <button ref={buttonRef} type="button" className="menu-category-select-trigger" role="combobox" aria-label="Category" aria-haspopup="listbox" aria-expanded={open} aria-controls="menu-category-listbox" onClick={() => open ? setOpen(false) : openList()} onKeyDown={(event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        if (open) setActiveIndex((index) => event.key === "ArrowUp" ? Math.max(0, index - 1) : Math.min(categories.length - 1, index + 1));
+        else openList();
+      }
+    }} disabled={!categories.length}><span>{value || "Choose a category"}</span><ChevronDown size={15} /></button>
+    {open && categories.length ? createPortal(<div ref={listboxRef} id="menu-category-listbox" className="menu-category-listbox" role="listbox" tabIndex={0} aria-label="Menu categories" aria-activedescendant={categories[activeIndex] ? `menu-category-option-${categories[activeIndex].id}` : undefined} style={position} onKeyDown={handleListKeyDown}>
+      {categories.map((category, index) => <div id={`menu-category-option-${category.id}`} className={index === activeIndex ? "menu-category-option menu-category-option-active" : "menu-category-option"} key={category.id} role="option" aria-selected={category.name === value} onMouseEnter={() => setActiveIndex(index)} onClick={() => choose(index)}>{category.name}</div>)}
+    </div>, document.body) : null}
+  </div>;
+}
+
+function toDateTimeLocal(value?: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function toIsoDateTime(value: string) {
+  return value ? new Date(value).toISOString() : null;
 }
 
 function CouponManagement({ coupons, onNew, onEdit, onRefresh, notify }: {
@@ -2130,7 +2811,7 @@ function FinanceManagement({ expenses, onNewExpense, onRefresh, notify }: { expe
   const previous = report?.previous;
   const periodLabel = validRange ? `${formatFinanceDate(range.startDate)} – ${formatFinanceDate(range.endDate)}` : "Choose a valid date range";
   return <div className="admin-page finance-page">
-    <div className="admin-page-heading"><div><span className="eyebrow">THE NUMBERS, WITHOUT THE NOISE</span><h1>Money <em>matters.</em></h1><p>Completed sales, recorded expenses, and clear indicators where source data is incomplete.</p></div><button className="admin-action-button" onClick={() => { void refresh(); }} disabled={loading}><TrendingUp size={15} /> {loading ? "Refreshing…" : "Refresh analytics"}</button></div>
+    <div className="admin-page-heading"><div><span className="eyebrow">THE NUMBERS, WITHOUT THE NOISE</span><h1>Money <em>matters.</em></h1><p>Completed sales, recorded expenses, and clear indicators where source data is incomplete.</p></div><div className="admin-heading-actions finance-heading-actions"><button type="button" className="admin-action-button finance-add-expense-button" onClick={onNewExpense}><Plus size={15} /> Add expense</button><button type="button" className="admin-action-button" onClick={() => { void refresh(); }} disabled={loading}><TrendingUp size={15} /> {loading ? "Refreshing…" : "Refresh analytics"}</button></div></div>
     <section className="finance-filter-panel" aria-label="Finance date range">
       <label>Date range<select value={preset} onChange={(event) => setPreset(event.target.value as FinanceDatePreset)}>
         <option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="thisMonth">This month</option><option value="lastMonth">Last month</option><option value="thisYear">This year</option><option value="custom">Custom range</option>

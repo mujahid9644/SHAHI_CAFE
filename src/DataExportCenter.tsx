@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Clock3, Download, FileArchive, RefreshCw, ShieldCheck } from "lucide-react";
-import { api, json } from "./api";
+import { api, downloadFile, json } from "./api";
 
 type ExportColumn = { key: string; label: string };
 type ExportCategory = { id: string; label: string; description: string; columns: ExportColumn[]; deletable: boolean; dateTracked: boolean };
@@ -49,6 +49,9 @@ export function DataExportCenter() {
   const [loading, setLoading] = useState(true);
   const [previewing, setPreviewing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [downloadingJobId, setDownloadingJobId] = useState("");
+  const [showAllJobs, setShowAllJobs] = useState(false);
+  const [highlightedJobId, setHighlightedJobId] = useState("");
   const [error, setError] = useState("");
 
   const loadJobs = useCallback(async () => {
@@ -86,6 +89,12 @@ export function DataExportCenter() {
   }, []);
 
   useEffect(() => {
+    if (!highlightedJobId) return;
+    const timer = window.setTimeout(() => setHighlightedJobId(""), 1500);
+    return () => window.clearTimeout(timer);
+  }, [highlightedJobId]);
+
+  useEffect(() => {
     setPreview([]);
     setSelectedIds({});
   }, [filters, selectedCategories]);
@@ -99,6 +108,7 @@ export function DataExportCenter() {
   }), [filters, format, selectedCategories, selectedIds, selectionMode]);
   const selectedRecordCount = Object.values(selectedIds).reduce((total, ids) => total + ids.length, 0);
   const matchingRecordCount = preview.reduce((total, category) => total + category.count, 0);
+  const visibleJobs = showAllJobs ? jobs : jobs.slice(0, 5);
 
   const toggleCategory = (id: string) => {
     setSelectedCategories((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
@@ -132,11 +142,12 @@ export function DataExportCenter() {
     setCreating(true);
     setError("");
     try {
-      await api("/api/admin/data-exports/jobs", {
+      const createdJob = await api<{ id: string }>("/api/admin/data-exports/jobs", {
         ...json("POST", body),
         headers: { "Idempotency-Key": crypto.randomUUID() },
       });
       await loadJobs();
+      setHighlightedJobId(createdJob.id);
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : "Unable to start export.");
     } finally {
@@ -150,6 +161,21 @@ export function DataExportCenter() {
       const nextIds = currentIds.includes(recordId) ? currentIds.filter((id) => id !== recordId) : [...currentIds, recordId];
       return { ...current, [categoryId]: nextIds };
     });
+  };
+
+  const downloadExport = async (job: ExportJob) => {
+    setDownloadingJobId(job.id);
+    setError("");
+    try {
+      await downloadFile(
+        `/api/admin/data-exports/jobs/${encodeURIComponent(job.id)}/download`,
+        `SHAHI_CAFE_Export.${job.format}`,
+      );
+    } catch (downloadError) {
+      setError(downloadError instanceof Error ? downloadError.message : "Unable to download export.");
+    } finally {
+      setDownloadingJobId("");
+    }
   };
 
   return <div className="admin-page data-export-page">
@@ -197,29 +223,38 @@ export function DataExportCenter() {
         <button className="admin-action-button data-export-primary" type="button" disabled={creating || !selectedCategories.length || !preview.length || selectionMode === "selected" && !selectedRecordCount} onClick={() => { void createJob(); }}>{creating ? <span className="button-spinner" /> : <FileArchive size={15} />} Create private export</button>
       </div>
       {preview.length > 0 && <div className="data-export-count" role="status"><strong>{(selectionMode === "selected" ? selectedRecordCount : matchingRecordCount).toLocaleString()}</strong><span>{selectionMode === "selected" ? "selected records" : "matching records"} across {preview.length} categories</span></div>}
-      {preview.map((category) => <div className="data-export-preview" key={category.id}>
-        <div className="data-export-preview-heading"><strong>{category.label}</strong><span>{selectionMode === "selected" ? `${(selectedIds[category.id] || []).length} selected records` : `${category.count.toLocaleString()} matching records`} · {category.columns.length} columns</span></div>
-        {selectionMode === "selected" && <p className="data-export-selection-hint">Choose records from this sample. At most 20 records per category are shown for selection.</p>}
-        <div className="data-export-sample-list">{category.sample.map((record) => <label className={(selectedIds[category.id] || []).includes(record.id) ? "data-export-sample-selected" : ""} key={record.id}>
-          <input type="checkbox" checked={(selectedIds[category.id] || []).includes(record.id)} onChange={() => toggleRecord(category.id, record.id)} />
-          <span><strong>{record.label}</strong><small>{record.summary}</small></span>
-        </label>)}</div>
-        {!category.sample.length && <p className="data-export-empty">No records match these filters.</p>}
-      </div>)}
+      {error && <div className="finance-error" role="alert">{error}</div>}
     </section>
 
-    {error && <div className="finance-error" role="alert">{error}</div>}
     <section className="admin-panel data-export-panel">
-      <div className="panel-heading"><div><span className="panel-kicker">03 · EXPORT HISTORY</span><h2>Your private exports</h2></div><button className="panel-link" type="button" onClick={() => { void loadJobs().catch((loadError) => setError(loadError instanceof Error ? loadError.message : "Unable to refresh export history.")); }}><RefreshCw size={14} /> Refresh</button></div>
-      {jobs.length ? <div className="data-export-jobs">{jobs.map((job) => {
+      <div className="panel-heading"><div><span className="panel-kicker">03 · EXPORT HISTORY</span><h2>Your private exports</h2></div><div className="data-export-history-actions">
+        {jobs.length > 5 && <button className="panel-link" type="button" onClick={() => setShowAllJobs((current) => !current)}>{showAllJobs ? "Show latest 5" : `Show all (${jobs.length})`}</button>}
+        <button className="panel-link" type="button" onClick={() => { void loadJobs().catch((loadError) => setError(loadError instanceof Error ? loadError.message : "Unable to refresh export history.")); }}><RefreshCw size={14} /> Refresh</button>
+      </div></div>
+      {jobs.length ? <div className={`data-export-jobs ${showAllJobs ? "data-export-jobs-expanded" : ""}`}>{visibleJobs.map((job) => {
         const percent = job.recordCount ? Math.min(100, Math.round((job.processedCount / job.recordCount) * 100)) : job.status === "completed" ? 100 : 0;
-        return <article className="data-export-job" key={job.id}>
-          <div className="data-export-job-main"><span className={`data-export-status data-export-status-${job.status}`}>{job.status === "completed" ? <Check size={12} /> : <Clock3 size={12} />}{job.status}</span><strong>{job.categories.map((id) => catalog?.available.find((category) => category.id === id)?.label || id).join(", ")}</strong><small>{job.format.toUpperCase()} · {job.recordCount.toLocaleString()} records · Started {displayDate(job.createdAt)}</small></div>
+        return <article className={`data-export-job ${job.id === highlightedJobId ? "data-export-job-highlighted" : ""}`} key={job.id}>
+          <div className="data-export-job-main"><span className={`data-export-status data-export-status-${job.status}`}>{job.status === "completed" ? <Check size={12} /> : <Clock3 size={12} />}{job.status === "queued" || job.status === "running" ? "Processing" : job.status === "completed" ? "Completed" : "Failed"}</span><strong>{job.categories.map((id) => catalog?.available.find((category) => category.id === id)?.label || id).join(", ")}</strong><small>{job.format.toUpperCase()} · {job.recordCount.toLocaleString()} records · Started {displayDate(job.createdAt)}</small></div>
           {job.status === "running" || job.status === "queued" ? <div className="data-export-progress" aria-label={`${percent}% complete`}><span style={{ width: `${percent}%` }} /></div> : null}
           {job.status === "failed" && <p className="data-export-job-error" role="alert">{job.error}</p>}
-          {job.status === "completed" && <div className="data-export-download"><small>{formatBytes(job.fileSize)} · Expires {displayDate(job.expiresAt)}</small><a className="admin-action-button" href={`/api/admin/data-exports/jobs/${encodeURIComponent(job.id)}/download`} download><Download size={14} /> Download</a></div>}
+          {job.status === "completed" && <div className="data-export-download"><small>{formatBytes(job.fileSize)} · Expires {displayDate(job.expiresAt)}</small><button className="admin-action-button" type="button" disabled={downloadingJobId === job.id} onClick={() => { void downloadExport(job); }}><Download size={14} /> {downloadingJobId === job.id ? "Downloading…" : "Download"}</button></div>}
         </article>;
       })}</div> : <div className="data-export-empty-state"><FileArchive size={22} /><strong>No exports yet</strong><span>When you create an export, its progress and download will appear here.</span></div>}
     </section>
+
+    <details className="admin-panel data-export-preview-panel">
+      <summary className="data-export-preview-summary"><span><strong>Preview records ({matchingRecordCount.toLocaleString()})</strong><small>{preview.length ? `${preview.length} categories` : "Expand to see preview records"}</small></span></summary>
+      <div className="data-export-preview-content">
+        {preview.length ? preview.map((category) => <div className="data-export-preview" key={category.id}>
+          <div className="data-export-preview-heading"><strong>{category.label}</strong><span>{selectionMode === "selected" ? `${(selectedIds[category.id] || []).length} selected records` : `${category.count.toLocaleString()} matching records`} · {category.columns.length} columns</span></div>
+          {selectionMode === "selected" && <p className="data-export-selection-hint">Choose records from this sample. At most 20 records per category are shown for selection.</p>}
+          <div className="data-export-sample-list">{category.sample.map((record) => <label className={(selectedIds[category.id] || []).includes(record.id) ? "data-export-sample-selected" : ""} key={record.id}>
+            <input type="checkbox" checked={(selectedIds[category.id] || []).includes(record.id)} onChange={() => toggleRecord(category.id, record.id)} />
+            <span><strong>{record.label}</strong><small>{record.summary}</small></span>
+          </label>)}</div>
+          {!category.sample.length && <p className="data-export-empty">No records match these filters.</p>}
+        </div>) : <p className="data-export-preview-empty">Choose categories and preview records to see their samples here.</p>}
+      </div>
+    </details>
   </div>;
 }

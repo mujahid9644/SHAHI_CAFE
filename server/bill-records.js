@@ -94,10 +94,13 @@ function insertManualOrder(tx, snapshot, orderId, updatedAt, recordedBy, asyncMo
     ? async () => {
       await record((sql, values) => tx.prepare(sql).run(...values));
       for (const item of order.items) {
-        const menuItem = await tx.prepare("SELECT id,unit_cost AS unitCost FROM menu_items WHERE name=? AND price=? ORDER BY id LIMIT 1")
-          .get(item.name, item.unitPrice);
-        await tx.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price,unit_cost) VALUES (?,?,?,?,?,?)")
-          .run(orderId, menuItem?.id ?? null, item.name, item.quantity, item.unitPrice, menuItem?.unitCost ?? null);
+        const menuItem = item.menuItemId
+          ? await tx.prepare("SELECT id,unit_cost AS unitCost FROM menu_items WHERE id=?").get(item.menuItemId)
+          : await tx.prepare("SELECT id,unit_cost AS unitCost FROM menu_items WHERE name=? AND price=? ORDER BY id LIMIT 1").get(item.name, item.unitPrice);
+        await tx.prepare(`INSERT INTO order_items
+          (order_id,item_id,item_name,quantity,unit_price,unit_cost,original_price,charged_price,discount_label)
+          VALUES (?,?,?,?,?,?,?,?,?)`)
+          .run(orderId, menuItem?.id ?? null, item.name, item.quantity, item.unitPrice, menuItem?.unitCost ?? null, item.originalPrice ?? item.unitPrice, item.chargedPrice ?? item.unitPrice, item.discountLabel || "");
       }
       await tx.prepare("INSERT INTO order_status_history (order_id,status,changed_by) VALUES (?,'Completed','admin')").run(orderId);
       if (snapshot.paymentStatus === "paid" && snapshot.total > 0) {
@@ -112,10 +115,13 @@ function insertManualOrder(tx, snapshot, orderId, updatedAt, recordedBy, asyncMo
     : () => {
       record((sql, values) => tx.prepare(sql).run(...values));
       for (const item of order.items) {
-        const menuItem = tx.prepare("SELECT id,unit_cost AS unitCost FROM menu_items WHERE name=? AND price=? ORDER BY id LIMIT 1")
-          .get(item.name, item.unitPrice);
-        tx.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price,unit_cost) VALUES (?,?,?,?,?,?)")
-          .run(orderId, menuItem?.id ?? null, item.name, item.quantity, item.unitPrice, menuItem?.unitCost ?? null);
+        const menuItem = item.menuItemId
+          ? tx.prepare("SELECT id,unit_cost AS unitCost FROM menu_items WHERE id=?").get(item.menuItemId)
+          : tx.prepare("SELECT id,unit_cost AS unitCost FROM menu_items WHERE name=? AND price=? ORDER BY id LIMIT 1").get(item.name, item.unitPrice);
+        tx.prepare(`INSERT INTO order_items
+          (order_id,item_id,item_name,quantity,unit_price,unit_cost,original_price,charged_price,discount_label)
+          VALUES (?,?,?,?,?,?,?,?,?)`)
+          .run(orderId, menuItem?.id ?? null, item.name, item.quantity, item.unitPrice, menuItem?.unitCost ?? null, item.originalPrice ?? item.unitPrice, item.chargedPrice ?? item.unitPrice, item.discountLabel || "");
       }
       tx.prepare("INSERT INTO order_status_history (order_id,status,changed_by) VALUES (?,'Completed','admin')").run(orderId);
       if (snapshot.paymentStatus === "paid" && snapshot.total > 0) {

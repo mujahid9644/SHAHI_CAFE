@@ -25,7 +25,7 @@ test("PostgreSQL initialization skips repeated schema DDL after its version mark
 });
 
 test("PostgreSQL initialization records its schema marker after the first complete setup", async () => {
-  const schemaVersionFlag = "postgres-schema-init-v1";
+  const schemaVersionFlag = "postgres-schema-init-v2";
   const queries = [];
   let initialized = false;
   const client = {
@@ -48,8 +48,12 @@ test("PostgreSQL initialization records its schema marker after the first comple
   const firstSetupDdlCount = queries.filter(({ sql }) => /^(CREATE|ALTER)/.test(sql)).length;
   await initializePostgresDatabase(db, "test-secret");
   const totalDdlCount = queries.filter(({ sql }) => /^(CREATE|ALTER)/.test(sql)).length;
+  const repeatedDdl = queries.filter(({ sql }) => /^(CREATE|ALTER)/.test(sql)).slice(firstSetupDdlCount);
 
   assert.ok(firstSetupDdlCount > 0);
-  assert.equal(totalDdlCount, firstSetupDdlCount);
+  assert.equal(totalDdlCount, firstSetupDdlCount + 3);
+  assert.match(repeatedDdl[0].sql, /CREATE TABLE IF NOT EXISTS menu_categories/);
+  assert.match(repeatedDdl[1].sql, /CREATE UNIQUE INDEX IF NOT EXISTS idx_menu_categories_name_lower/);
+  assert.equal(repeatedDdl[2].sql, "ALTER TABLE menu_categories ENABLE ROW LEVEL SECURITY");
   assert.equal(initialized, true);
 });

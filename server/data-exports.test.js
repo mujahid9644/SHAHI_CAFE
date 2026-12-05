@@ -42,7 +42,8 @@ function createDatabase() {
     );
     CREATE TABLE order_items (
       id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, item_id INTEGER,
-      item_name TEXT, quantity INTEGER, unit_price INTEGER, unit_cost INTEGER
+      item_name TEXT, quantity INTEGER, unit_price INTEGER, unit_cost INTEGER,
+      original_price INTEGER NOT NULL DEFAULT 0, charged_price INTEGER NOT NULL DEFAULT 0, discount_label TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE order_messages (id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, created_at TEXT);
     CREATE TABLE order_status_history (

@@ -13,6 +13,15 @@ import { createPostgresDatabase, initializePostgresDatabase } from "./postgres.j
 import { getAdminPasswordHash, updateAdminPassword } from "./admin-credentials.js";
 import { deleteInactiveExportHistory } from "./export-history.js";
 import { issueManualBillOrder, saveBillRecord } from "./bill-records.js";
+import { getEffectivePrice, normalizeMenuDiscount } from "./menu-pricing.js";
+import {
+  createMenuCategory,
+  deleteMenuCategory,
+  listMenuCategories,
+  MenuCategoryError,
+  menuCategoryExists,
+  seedMenuCategories,
+} from "./menu-categories.js";
 import {
   calculateBillPaymentAmount,
   calculateBillTotals,
@@ -68,6 +77,19 @@ if (configuredSiteUrl) {
 }
 if (process.env.NODE_ENV === "production" && !publicSiteOrigin) {
   throw new Error("Set SITE_URL to the production HTTPS origin before starting the production server.");
+}
+const configuredCorsOrigins = new Set((process.env.CORS_ORIGINS || "").split(",").map((origin) => origin.trim()).filter(Boolean));
+for (const origin of configuredCorsOrigins) {
+  let parsedOrigin;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    throw new Error("CORS_ORIGINS must contain valid origins separated by commas.");
+  }
+  if (parsedOrigin.origin !== origin || parsedOrigin.username || parsedOrigin.password
+    || process.env.NODE_ENV === "production" && parsedOrigin.protocol !== "https:") {
+    throw new Error("CORS_ORIGINS entries must be HTTPS origins without a path in production.");
+  }
 }
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const defaultSiteSettings = {
@@ -215,10 +237,19 @@ db.exec(`
     description TEXT NOT NULL DEFAULT '',
     price INTEGER NOT NULL CHECK(price >= 0),
     unit_cost INTEGER CHECK(unit_cost IS NULL OR unit_cost >= 0),
+    discount_type TEXT CHECK(discount_type IS NULL OR discount_type IN ('percent','fixed')),
+    discount_value INTEGER NOT NULL DEFAULT 0 CHECK(discount_value >= 0),
+    discount_starts_at TEXT,
+    discount_ends_at TEXT,
     image TEXT NOT NULL DEFAULT '',
     available INTEGER NOT NULL DEFAULT 1,
     featured INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS menu_categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    sort_order INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS cafe_tables (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -276,7 +307,10 @@ db.exec(`
     item_name TEXT NOT NULL,
     quantity INTEGER NOT NULL,
     unit_price INTEGER NOT NULL,
-    unit_cost INTEGER CHECK(unit_cost IS NULL OR unit_cost >= 0)
+    unit_cost INTEGER CHECK(unit_cost IS NULL OR unit_cost >= 0),
+    original_price INTEGER NOT NULL DEFAULT 0,
+    charged_price INTEGER NOT NULL DEFAULT 0,
+    discount_label TEXT NOT NULL DEFAULT ''
   );
   CREATE TABLE IF NOT EXISTS expenses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -373,6 +407,20 @@ db.exec(`
     download_count INTEGER NOT NULL DEFAULT 0
   );
 `);
+for (const [table, column, definition] of [
+  ["menu_items", "discount_type", "TEXT"],
+  ["menu_items", "discount_value", "INTEGER NOT NULL DEFAULT 0"],
+  ["menu_items", "discount_starts_at", "TEXT"],
+  ["menu_items", "discount_ends_at", "TEXT"],
+  ["order_items", "original_price", "INTEGER NOT NULL DEFAULT 0"],
+  ["order_items", "charged_price", "INTEGER NOT NULL DEFAULT 0"],
+  ["order_items", "discount_label", "TEXT NOT NULL DEFAULT ''"],
+]) {
+  const columns = db.pragma(`table_info(${table})`).map((column) => column.name);
+  if (!columns.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+db.exec("UPDATE order_items SET original_price=unit_price WHERE original_price=0 AND unit_price<>0");
+db.exec("UPDATE order_items SET charged_price=unit_price WHERE charged_price=0 AND unit_price<>0");
 const exportJobColumns = db.pragma("table_info(data_export_jobs)").map((column) => column.name);
 if (!exportJobColumns.includes("request_hash")) {
   db.exec("ALTER TABLE data_export_jobs ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''");
@@ -545,6 +593,7 @@ if (!db.prepare("SELECT 1 FROM app_seed_flags WHERE flag=?").get(menuSeedFlag)) 
   }
   db.prepare("INSERT OR IGNORE INTO app_seed_flags (flag) VALUES (?)").run(menuSeedFlag);
 }
+await seedMenuCategories(db);
 const demoReviewSeedFlag = "demo-reviews-v1";
 if (!db.prepare("SELECT 1 FROM app_seed_flags WHERE flag=?").get(demoReviewSeedFlag)) {
   const demoReviews = [
@@ -656,7 +705,6 @@ if (ownerAdminPassword && ownerAdminPassword.length < 12) {
 const ownerPasswordHash = ownerAdminPassword ? bcrypt.hashSync(ownerAdminPassword, 12) : "";
 const statuses = ["New Order", "Confirmed", "Preparing", "Ready to Serve", "Completed", "Cancelled"];
 const revenueOrderStatusesSql = "('Confirmed', 'Preparing', 'Ready to Serve', 'Completed')";
-const categories = ["Coffee", "Food", "Snacks & Desserts"];
 const money = (value) => Number.isInteger(value) && value >= 0;
 const validDate = (value) => {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -870,12 +918,19 @@ class DatabaseSessionStore extends session.Store {
       .then(() => callback?.(null), (error) => callback ? callback(error) : Promise.reject(error));
   }
 }
+const sessionCookieSameSite = (process.env.SESSION_COOKIE_SAME_SITE || "lax").toLowerCase();
+if (!["lax", "strict", "none"].includes(sessionCookieSameSite)) {
+  throw new Error("SESSION_COOKIE_SAME_SITE must be lax, strict, or none.");
+}
+if (sessionCookieSameSite === "none" && !isVercel && process.env.NODE_ENV !== "production") {
+  throw new Error("SESSION_COOKIE_SAME_SITE=none requires HTTPS.");
+}
 app.use(session({
   store: new DatabaseSessionStore(),
   secret: sessionSecret,
   resave: false,
   saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: "lax", secure: isVercel || process.env.NODE_ENV === "production", maxAge: 12 * 60 * 60 * 1000 },
+  cookie: { httpOnly: true, sameSite: sessionCookieSameSite, secure: isVercel || process.env.NODE_ENV === "production", maxAge: 12 * 60 * 60 * 1000 },
 }));
 if (process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length < 12) {
   throw new Error("ADMIN_PASSWORD must contain at least 12 characters.");
@@ -910,7 +965,10 @@ app.use((req, res, next) => {
   }
   next();
 });
-const allowedMutationOrigins = new Set(publicSiteOrigin ? [publicSiteOrigin] : []);
+const allowedMutationOrigins = new Set([
+  ...(publicSiteOrigin ? [publicSiteOrigin] : []),
+  ...configuredCorsOrigins,
+]);
 if (isVercel) {
   for (const host of [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL]) {
     if (host && /^[A-Za-z0-9.-]+$/.test(host)) allowedMutationOrigins.add(`https://${host}`);
@@ -923,8 +981,20 @@ if (process.env.NODE_ENV !== "production") {
   allowedMutationOrigins.add("http://127.0.0.1:4173");
 }
 app.use("/api", (req, res, next) => {
-  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
   const origin = req.get("origin");
+  if (origin && allowedMutationOrigins.has(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-Order-Id, X-Order-Created-At");
+    res.setHeader("Vary", "Origin");
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key, Authorization");
+      res.setHeader("Access-Control-Max-Age", "600");
+      return res.sendStatus(204);
+    }
+  }
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
   if (origin && allowedMutationOrigins.has(origin)) return next();
   if (!origin && !req.get("cookie")) return next();
   return res.status(403).json({ error: "This request origin is not allowed." });
@@ -932,12 +1002,22 @@ app.use("/api", (req, res, next) => {
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 app.get("/api/menu", async (_req, res) => {
-  res.json(await db.prepare("SELECT * FROM menu_items WHERE available = 1 ORDER BY featured DESC, id").all());
+  const items = await db.prepare(`SELECT id,name,category,description,price,image,available,featured,
+    unit_cost AS unitCost,discount_type AS discountType,discount_value AS discountValue,
+    discount_starts_at AS discountStartsAt,discount_ends_at AS discountEndsAt
+    FROM menu_items WHERE available = 1 ORDER BY featured DESC, id`).all();
+  res.json(items.map((item) => ({ ...item, ...getEffectivePrice(item) })));
+});
+app.get("/api/menu/categories", async (_req, res) => {
+  res.json(await listMenuCategories(db));
 });
 app.get("/api/site-settings", async (_req, res) => res.json(await readSiteSettings()));
 app.get("/api/reviews/menu", async (_req, res) => {
-  res.json(await db.prepare(`
-    SELECT m.*, COALESCE(AVG(CASE WHEN r.status='approved' AND r.is_demo=0 THEN r.rating END),0) AS averageRating,
+  const items = await db.prepare(`
+    SELECT m.id,m.name,m.category,m.description,m.price,m.image,m.available,m.featured,
+      m.unit_cost AS unitCost,m.discount_type AS discountType,m.discount_value AS discountValue,
+      m.discount_starts_at AS discountStartsAt,m.discount_ends_at AS discountEndsAt,
+      COALESCE(AVG(CASE WHEN r.status='approved' AND r.is_demo=0 THEN r.rating END),0) AS averageRating,
       COUNT(CASE WHEN r.status='approved' AND r.is_demo=0 THEN r.id END) AS reviewCount,
       COUNT(CASE WHEN r.status='approved' AND r.is_demo=1 THEN r.id END) AS demoReviewCount,
       MAX(CASE WHEN r.status='approved' THEN r.created_at END) AS latestReviewAt
@@ -945,7 +1025,8 @@ app.get("/api/reviews/menu", async (_req, res) => {
     WHERE m.available=1
     GROUP BY m.id
     ORDER BY m.id
-  `).all());
+  `).all();
+  res.json(items.map((item) => ({ ...item, ...getEffectivePrice(item) })));
 });
 app.get("/api/reviews/summary", async (_req, res) => {
   const rows = await db.prepare("SELECT rating,COUNT(*) AS count FROM customer_reviews WHERE status='approved' AND is_demo=0 GROUP BY rating").all();
@@ -1070,9 +1151,19 @@ app.post("/api/orders", async (req, res) => {
   const normalized = [];
   for (const entry of items) {
     if (!Number.isInteger(entry?.id) || !Number.isInteger(entry?.quantity) || entry.quantity < 1 || entry.quantity > 25) return res.status(400).json({ error: "Please check item quantities." });
-    const item = await db.prepare("SELECT id, name, price, unit_cost AS unitCost FROM menu_items WHERE id = ? AND available = 1").get(entry.id);
+    if (entry.expectedPrice !== undefined && !money(entry.expectedPrice)) return res.status(400).json({ error: "The expected item price is invalid." });
+    const item = await db.prepare(`SELECT id,name,price,unit_cost AS unitCost,discount_type AS discountType,
+      discount_value AS discountValue,discount_starts_at AS discountStartsAt,discount_ends_at AS discountEndsAt
+      FROM menu_items WHERE id = ? AND available = 1`).get(entry.id);
     if (!item) return res.status(400).json({ error: "One of your items is no longer available. Refresh the menu and try again." });
-    normalized.push({ ...item, quantity: entry.quantity });
+    const effectivePrice = getEffectivePrice(item);
+    if (entry.expectedPrice !== undefined && entry.expectedPrice !== effectivePrice.finalPrice) {
+      return res.status(409).json({ error: "Price updated. Review the prices in your bag, then place your order again." });
+    }
+    normalized.push({
+      ...item, ...effectivePrice, quantity: entry.quantity,
+      originalPrice: item.price, price: effectivePrice.finalPrice,
+    });
   }
   const subtotal = normalized.reduce((sum, item) => sum + item.price * item.quantity, 0);
   let discount = 0;
@@ -1103,7 +1194,9 @@ app.post("/api/orders", async (req, res) => {
       await tx.prepare("INSERT INTO order_access_tokens (order_id,token_hash) VALUES (?,?)").run(orderId, accessTokenHash);
       await tx.prepare("INSERT INTO order_status_history (order_id,status,changed_by) VALUES (?,?,?)").run(orderId, "New Order", "system");
       for (const item of normalized) {
-        await tx.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price,unit_cost) VALUES (?,?,?,?,?,?)").run(orderId, item.id, item.name, item.quantity, item.price, item.unitCost);
+        await tx.prepare(`INSERT INTO order_items
+          (order_id,item_id,item_name,quantity,unit_price,unit_cost,original_price,charged_price,discount_label)
+          VALUES (?,?,?,?,?,?,?,?,?)`).run(orderId, item.id, item.name, item.quantity, item.price, item.unitCost, item.originalPrice, item.price, item.discountLabel);
       }
     })();
   } else {
@@ -1117,8 +1210,10 @@ app.post("/api/orders", async (req, res) => {
       );
       db.prepare("INSERT INTO order_access_tokens (order_id,token_hash) VALUES (?,?)").run(orderId, accessTokenHash);
       db.prepare("INSERT INTO order_status_history (order_id,status,changed_by) VALUES (?,?,?)").run(orderId, "New Order", "system");
-      const addItem = db.prepare("INSERT INTO order_items (order_id,item_id,item_name,quantity,unit_price,unit_cost) VALUES (?,?,?,?,?,?)");
-      for (const item of normalized) addItem.run(orderId, item.id, item.name, item.quantity, item.price, item.unitCost);
+      const addItem = db.prepare(`INSERT INTO order_items
+        (order_id,item_id,item_name,quantity,unit_price,unit_cost,original_price,charged_price,discount_label)
+        VALUES (?,?,?,?,?,?,?,?,?)`);
+      for (const item of normalized) addItem.run(orderId, item.id, item.name, item.quantity, item.price, item.unitCost, item.originalPrice, item.price, item.discountLabel);
     });
     saveOrder();
   }
@@ -1146,7 +1241,10 @@ app.get("/api/orders/:id", async (req, res) => {
   const order = await getCustomerOrderWithAccess(req);
   if (!order) return res.status(404).json({ error: "Order not found." });
   const statusHistory = (await db.prepare("SELECT status,changed_by AS changedBy,changed_at AS changedAt FROM order_status_history WHERE order_id=? ORDER BY id DESC LIMIT 50").all(req.params.id)).reverse();
-  res.json({ ...order, messageTopic: orderMessageTopic(req.params.id), statusHistory });
+  const items = await db.prepare(`SELECT item_name AS name,quantity,original_price AS originalPrice,
+    charged_price AS chargedPrice,discount_label AS discountLabel,unit_cost AS unitCost
+    FROM order_items WHERE order_id=? ORDER BY id`).all(req.params.id);
+  res.json({ ...order, items, messageTopic: orderMessageTopic(req.params.id), statusHistory });
 });
 app.get("/api/orders/:id/messages", async (req, res) => {
   if (!/^SC-[A-F0-9]{32}$/.test(req.params.id)) return res.status(404).json({ error: "Order not found." });
@@ -1566,7 +1664,7 @@ app.get("/api/admin/data-exports/jobs/:id/download", requireAdmin, async (req, r
       }
     });
   } catch (error) {
-    console.error("Unable to prepare data export download:", error);
+    console.error("Unable to prepare data export download:", { jobId: req.params.id, error });
     res.status(500).json({ error: "Unable to prepare export download." });
   }
 });
@@ -1734,16 +1832,49 @@ app.post("/api/admin/table-messages/reply", requireAdmin, async (req, res) => {
   await broadcastMessage(tableReplyTopic(tableNumber, conversationId), "table-reply", message);
   res.status(201).json(message);
 });
-app.get("/api/admin/menu", requireAdmin, async (_req, res) => res.json(await db.prepare("SELECT id,name,category,description,price,image,available,featured,unit_cost AS unitCost FROM menu_items ORDER BY id DESC").all()));
+app.get("/api/admin/menu", requireAdmin, async (_req, res) => {
+  const items = await db.prepare(`SELECT id,name,category,description,price,image,available,featured,
+    unit_cost AS unitCost,discount_type AS discountType,discount_value AS discountValue,
+    discount_starts_at AS discountStartsAt,discount_ends_at AS discountEndsAt
+    FROM menu_items ORDER BY id DESC`).all();
+  res.json(items.map((item) => ({ ...item, ...getEffectivePrice(item) })));
+});
+app.post("/api/admin/menu/categories", requireAdmin, async (req, res) => {
+  try {
+    res.status(201).json(await createMenuCategory(db, req.body?.name));
+  } catch (error) {
+    if (error instanceof MenuCategoryError) return res.status(error.status).json({ error: error.message });
+    console.error("Unable to create menu category:", error);
+    res.status(500).json({ error: "Unable to create category." });
+  }
+});
+app.delete("/api/admin/menu/categories/:id", requireAdmin, async (req, res) => {
+  try {
+    res.json(await deleteMenuCategory(db, req.params.id));
+  } catch (error) {
+    if (error instanceof MenuCategoryError) return res.status(error.status).json({ error: error.message });
+    console.error("Unable to delete menu category:", error);
+    res.status(500).json({ error: "Unable to delete category." });
+  }
+});
 app.post("/api/admin/upload", requireAdmin, imageUpload.single("image"), verifyImageUpload, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "Choose an image to upload." });
   res.status(201).json({ url: await saveUploadedImage(req.file) });
 });
 app.post("/api/admin/menu", requireAdmin, async (req, res) => {
   const { name, category, description = "", price, unitCost = null, image = "", featured = false, available = true } = req.body || {};
-  if (typeof name !== "string" || !name.trim() || name.length > 100 || !categories.includes(category) || !money(price) || price > 1000000000 || (unitCost !== null && (!money(unitCost) || unitCost > 1000000000)) || typeof description !== "string" || description.length > 300 || typeof image !== "string" || image.length > 500 || typeof featured !== "boolean" || typeof available !== "boolean") return res.status(400).json({ error: "Please enter a valid menu item." });
+  if (typeof name !== "string" || !name.trim() || name.length > 100 || typeof category !== "string" || !money(price) || price > 1000000000 || (unitCost !== null && (!money(unitCost) || unitCost > 1000000000)) || typeof description !== "string" || description.length > 300 || typeof image !== "string" || image.length > 500 || typeof featured !== "boolean" || typeof available !== "boolean") return res.status(400).json({ error: "Please enter a valid menu item." });
+  if (!await menuCategoryExists(db, category)) return res.status(400).json({ error: "Choose a valid menu category." });
+  let menuDiscount;
   try {
-    const result = await db.prepare("INSERT INTO menu_items (name,category,description,price,unit_cost,image,featured,available,created_at) VALUES (?,?,?,?,?,?,?,?,?)").run(name.trim(), category, description.trim(), price, unitCost, image.trim(), Number(Boolean(featured)), Number(Boolean(available)), databaseTimestamp());
+    menuDiscount = normalizeMenuDiscount({ price, discountType: req.body?.discountType ?? null, discountValue: req.body?.discountValue ?? 0, discountStartsAt: req.body?.discountStartsAt ?? null, discountEndsAt: req.body?.discountEndsAt ?? null });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  try {
+    const result = await db.prepare(`INSERT INTO menu_items
+      (name,category,description,price,unit_cost,discount_type,discount_value,discount_starts_at,discount_ends_at,image,featured,available,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(name.trim(), category, description.trim(), price, unitCost, menuDiscount.discountType, menuDiscount.discountValue, menuDiscount.discountStartsAt, menuDiscount.discountEndsAt, image.trim(), Number(Boolean(featured)), Number(Boolean(available)), databaseTimestamp());
     res.status(201).json({ id: result.lastInsertRowid });
   } catch (error) {
     if (/no such column|has no column named|undefined column/i.test(error.message || "")) {
@@ -1756,8 +1887,17 @@ app.post("/api/admin/menu", requireAdmin, async (req, res) => {
 });
 app.patch("/api/admin/menu/:id", requireAdmin, async (req, res) => {
   const { name, category, description = "", price, unitCost = null, image = "", featured = false, available = true } = req.body || {};
-  if (typeof name !== "string" || !name.trim() || name.length > 100 || !categories.includes(category) || !money(price) || price > 1000000000 || (unitCost !== null && (!money(unitCost) || unitCost > 1000000000)) || typeof description !== "string" || description.length > 300 || typeof image !== "string" || image.length > 500 || typeof featured !== "boolean" || typeof available !== "boolean") return res.status(400).json({ error: "Please enter a valid menu item." });
-  const result = await db.prepare("UPDATE menu_items SET name=?,category=?,description=?,price=?,unit_cost=?,image=?,featured=?,available=? WHERE id=?").run(name.trim(), category, description.trim(), price, unitCost, image.trim(), Number(Boolean(featured)), Number(Boolean(available)), req.params.id);
+  if (typeof name !== "string" || !name.trim() || name.length > 100 || typeof category !== "string" || !money(price) || price > 1000000000 || (unitCost !== null && (!money(unitCost) || unitCost > 1000000000)) || typeof description !== "string" || description.length > 300 || typeof image !== "string" || image.length > 500 || typeof featured !== "boolean" || typeof available !== "boolean") return res.status(400).json({ error: "Please enter a valid menu item." });
+  if (!await menuCategoryExists(db, category)) return res.status(400).json({ error: "Choose a valid menu category." });
+  let menuDiscount;
+  try {
+    menuDiscount = normalizeMenuDiscount({ price, discountType: req.body?.discountType ?? null, discountValue: req.body?.discountValue ?? 0, discountStartsAt: req.body?.discountStartsAt ?? null, discountEndsAt: req.body?.discountEndsAt ?? null });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  const result = await db.prepare(`UPDATE menu_items SET name=?,category=?,description=?,price=?,unit_cost=?,
+    discount_type=?,discount_value=?,discount_starts_at=?,discount_ends_at=?,image=?,featured=?,available=? WHERE id=?`)
+    .run(name.trim(), category, description.trim(), price, unitCost, menuDiscount.discountType, menuDiscount.discountValue, menuDiscount.discountStartsAt, menuDiscount.discountEndsAt, image.trim(), Number(Boolean(featured)), Number(Boolean(available)), req.params.id);
   if (!result.changes) return res.status(404).json({ error: "Menu item not found." });
   res.json({ ok: true });
 });
@@ -2078,7 +2218,9 @@ const loadBillOrder = async (orderId) => {
   `).get(orderId);
   if (!order) return null;
   const [items, transactions] = await Promise.all([
-    db.prepare("SELECT item_name AS name,quantity,unit_price AS unitPrice FROM order_items WHERE order_id=? ORDER BY id").all(orderId),
+    db.prepare(`SELECT item_name AS name,quantity,unit_price AS unitPrice,
+      original_price AS originalPrice,charged_price AS chargedPrice,discount_label AS discountLabel
+      FROM order_items WHERE order_id=? ORDER BY id`).all(orderId),
     db.prepare(`
       SELECT id,transaction_type AS transactionType,payment_method AS paymentMethod,amount,
         reference_transaction_id AS referenceTransactionId
@@ -2095,10 +2237,44 @@ const loadBillOrder = async (orderId) => {
     subtotal: Number(order.subtotal),
     discount: Number(order.discount),
     total: Number(order.total),
-    items: items.map((item) => ({ ...item, quantity: Number(item.quantity), unitPrice: Number(item.unitPrice) })),
+    items: items.map((item) => ({ ...item, quantity: Number(item.quantity), unitPrice: Number(item.chargedPrice ?? item.unitPrice) })),
     paidBalance,
     paymentMethods: [...new Set([...payments, ...refunds].map((entry) => entry.paymentMethod).filter(Boolean))],
   };
+};
+const normalizePricedBillItems = async (input, options) => {
+  const normalized = normalizeBillItems(input, options);
+  const items = [];
+  for (const line of normalized.items) {
+    if (line.menuItemId === null) {
+      items.push({ ...line, originalPrice: line.unitPrice, chargedPrice: line.unitPrice, discountLabel: "" });
+      continue;
+    }
+    const menuItem = await db.prepare(`SELECT id,name,price,discount_type AS discountType,
+      discount_value AS discountValue,discount_starts_at AS discountStartsAt,discount_ends_at AS discountEndsAt
+      FROM menu_items WHERE id=? AND available=1`).get(line.menuItemId);
+    if (!menuItem) {
+      const error = new Error("A selected menu item is no longer available. Refresh the menu and try again.");
+      error.status = 400;
+      throw error;
+    }
+    const effective = getEffectivePrice(menuItem);
+    items.push({
+      ...line,
+      name: menuItem.name,
+      originalPrice: menuItem.price,
+      unitPrice: effective.finalPrice,
+      chargedPrice: effective.finalPrice,
+      discountLabel: effective.discountLabel,
+    });
+  }
+  const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  if (!Number.isSafeInteger(subtotal) || subtotal > 1000000000) {
+    const error = new Error("Bill item total is too large.");
+    error.status = 400;
+    throw error;
+  }
+  return { items, subtotal };
 };
 const createBillSnapshot = async (body) => {
   if (!["order", "manual"].includes(body.mode)) {
@@ -2127,7 +2303,7 @@ const createBillSnapshot = async (body) => {
       error.status = 404;
       throw error;
     }
-    const additions = normalizeBillItems(body.items, { allowEmpty: true });
+    const additions = await normalizePricedBillItems(body.items, { allowEmpty: true });
     order.items = [...order.items, ...additions.items];
     order.subtotal += additions.subtotal;
     if (order.subtotal > 1000000000) {
@@ -2137,7 +2313,7 @@ const createBillSnapshot = async (body) => {
     }
     billNumber = `${settings.billNumberPrefix}${String(order.id).replace(/[^A-Za-z0-9]/g, "").slice(-8).toUpperCase()}`;
   } else {
-    const normalized = normalizeBillItems(body.items);
+    const normalized = await normalizePricedBillItems(body.items);
     if (typeof body.draftToken !== "string" || !/^[A-F0-9]{8}$/.test(body.draftToken)) {
       const error = new Error("Start a new manual bill and try again.");
       error.status = 400;
@@ -2209,6 +2385,14 @@ app.get("/api/admin/finance/bill-records", requireAdmin, async (req, res) => {
   `).all(search, pattern, pattern, pattern, pattern, limit);
   res.json(rows);
 });
+const sendPdfAttachment = (res, buffer, filename) => {
+  const safeFilename = `${String(filename).replace(/[^A-Za-z0-9._-]/g, "_").replace(/\.pdf$/i, "")}.pdf`;
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Length", String(buffer.length));
+  res.attachment(safeFilename);
+  return res.send(buffer);
+};
 app.get("/api/admin/finance/bill-records/:id.pdf", requireAdmin, async (req, res, next) => {
   try {
     const record = await db.prepare("SELECT bill_data AS billData FROM bill_records WHERE id=?").get(req.params.id);
@@ -2218,9 +2402,7 @@ app.get("/api/admin/finance/bill-records/:id.pdf", requireAdmin, async (req, res
       includeQr: snapshot.includeQr,
       billNumber: snapshot.billNumber,
     });
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${snapshot.billNumber.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf"`);
-    res.send(buffer);
+    sendPdfAttachment(res, buffer, snapshot.billNumber);
   } catch (error) {
     next(error);
   }
@@ -2289,9 +2471,7 @@ app.get("/api/admin/finance/orders/:id/bill.pdf", requireAdmin, async (req, res,
     };
     const { buffer } = await createBillPdf(order, settings, overrides, { includeQr, billNumber });
     await saveBillRecord(db, snapshot, databaseTimestamp());
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${billNumber.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf"`);
-    res.send(buffer);
+    sendPdfAttachment(res, buffer, billNumber);
   } catch (error) {
     next(error);
   }
@@ -2313,9 +2493,7 @@ app.post("/api/admin/finance/bill-preview.pdf", requireAdmin, async (req, res, n
       res.setHeader("X-Order-Id", record.orderId);
       res.setHeader("X-Order-Created-At", record.createdAt);
     }
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${snapshot.billNumber.replace(/[^A-Za-z0-9_-]/g, "_")}.pdf"`);
-    res.send(buffer);
+    sendPdfAttachment(res, buffer, snapshot.billNumber);
   } catch (error) {
     next(error);
   }
@@ -2332,7 +2510,7 @@ app.post("/api/admin/finance/bill-payments", requireAdmin, async (req, res) => {
   }
   const order = await loadBillOrder(orderId);
   if (!order) return res.status(404).json({ error: "Order not found." });
-  const additions = normalizeBillItems(items, { allowEmpty: true });
+  const additions = await normalizePricedBillItems(items, { allowEmpty: true });
   order.subtotal += additions.subtotal;
   if (order.subtotal > 1000000000) return res.status(400).json({ error: "Bill item total is too large." });
   const overrides = normalizeBillOverrides({ discount }, order.subtotal);
@@ -2688,7 +2866,10 @@ if (process.env.NODE_ENV === "production" && !isVercel) {
       },
     ];
     if (route === "/" || route === "/menu") {
-      const menuItems = await db.prepare("SELECT name,category,description,price,image FROM menu_items WHERE available=1 ORDER BY id").all();
+      const menuItems = await db.prepare(`SELECT name,category,description,price,image,
+        discount_type AS discountType,discount_value AS discountValue,
+        discount_starts_at AS discountStartsAt,discount_ends_at AS discountEndsAt
+        FROM menu_items WHERE available=1 ORDER BY id`).all();
       const categories = [...new Set(menuItems.map((item) => item.category))];
       graph.push({
         "@type": "Menu",
@@ -2702,7 +2883,7 @@ if (process.env.NODE_ENV === "production" && !isVercel) {
             name: item.name,
             description: item.description || undefined,
             image: item.image.startsWith("https://") ? item.image : item.image.startsWith("/") ? `${publicSiteOrigin}${item.image}` : undefined,
-            offers: { "@type": "Offer", price: item.price, priceCurrency: "BDT", availability: "https://schema.org/InStock" },
+            offers: { "@type": "Offer", price: getEffectivePrice(item).finalPrice, priceCurrency: "BDT", availability: "https://schema.org/InStock" },
           })),
         })),
       });
@@ -2765,8 +2946,8 @@ if (process.env.NODE_ENV === "production" && !isVercel) {
   });
 }
 app.use("/api", (_req, res) => res.status(404).json({ error: "API endpoint not found." }));
-app.use((error, _req, res, _next) => {
-  console.error(error);
+app.use((error, req, res, _next) => {
+  console.error("Unhandled API request error:", { method: req.method, path: req.path, error });
   if (error instanceof multer.MulterError) return res.status(400).json({ error: error.code === "LIMIT_FILE_SIZE" ? "Images must be smaller than 4 MB." : "Unable to process this image upload." });
   if (error.status === 400) return res.status(400).json({ error: error.message });
   if (error.status === 502) return res.status(502).json({ error: error.message });

@@ -20,7 +20,7 @@ const maxFileSize = 25 * 1024 * 1024;
 const deletionPreviewTtlMs = 5 * 60 * 1000;
 const dayMs = 24 * 60 * 60 * 1000;
 const dhakaOffsetMs = 6 * 60 * 60 * 1000;
-const moneyKeys = new Set(["amount", "discount", "expenses", "grossSales", "netRevenue", "operatingExpenses", "price", "subtotal", "total", "unitCost", "unitPrice", "cogs", "refunds", "grossProfit", "netProfit", "averageOrderValue"]);
+const moneyKeys = new Set(["amount", "chargedPrice", "discount", "expenses", "grossSales", "netRevenue", "operatingExpenses", "originalPrice", "price", "subtotal", "total", "unitCost", "unitPrice", "cogs", "refunds", "grossProfit", "netProfit", "averageOrderValue"]);
 
 const categories = [
   {
@@ -45,7 +45,7 @@ const categories = [
   {
     id: "orderItems",
     label: "Order items",
-    description: "Historical line-item snapshots, including optional cost snapshots.",
+    description: "Historical line-item snapshots, including original and charged prices, discount labels, and optional cost snapshots.",
     from: "order_items oi JOIN orders o ON o.id=oi.order_id",
     idExpression: "oi.id",
     idType: "number",
@@ -53,6 +53,9 @@ const categories = [
       ["id", "Line item ID", "oi.id"], ["orderId", "Order ID", "oi.order_id"],
       ["menuItemId", "Menu item ID", "oi.item_id"], ["name", "Item name", "oi.item_name"],
       ["quantity", "Quantity", "oi.quantity"], ["unitPrice", "Unit price (BDT)", "oi.unit_price"],
+      ["originalPrice", "Original unit price (BDT)", "oi.original_price"],
+      ["chargedPrice", "Charged unit price (BDT)", "oi.charged_price"],
+      ["discountLabel", "Item discount", "oi.discount_label"],
       ["unitCost", "Unit cost snapshot (BDT)", "oi.unit_cost"],
       ["orderStatus", "Order status", "o.status"], ["createdAt", "Order created at", "o.created_at"],
     ],

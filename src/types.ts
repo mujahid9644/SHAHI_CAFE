@@ -8,6 +8,23 @@ export type MenuItem = {
   available: number;
   featured: number;
   unitCost?: number | null;
+  discountType?: "percent" | "fixed" | null;
+  discountValue?: number;
+  discountStartsAt?: string | null;
+  discountEndsAt?: string | null;
+  finalPrice?: number;
+  hasDiscount?: boolean;
+  discountLabel?: string;
+  discountPercent?: number;
+  savedAmount?: number;
+};
+
+export type MenuCategory = {
+  id: number;
+  name: string;
+  sortOrder: number;
+  itemCount: number;
+  availableCount: number;
 };
 
 export type CafeTable = {

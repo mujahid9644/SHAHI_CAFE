@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, Check, Clock3, Coffee, MapPin, Search, Send, Star, UtensilsCrossed, X } from "lucide-react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { api, json } from "./api";
 import { handleImageError, imageUrl } from "./image-assets";
+import { PriceTag } from "./PriceTag";
 import type { CustomerReview, MenuReviewSummary, ReviewSummary, SiteSettings } from "./types";
 
-const money = (amount: number) => `৳${Number(amount || 0).toLocaleString("en-BD")}`;
 const galleryPlaceholders = [
   "photo-1442512595331-e89e73853f31",
   "photo-1493857671505-72967e2e2760",
@@ -14,6 +15,10 @@ const galleryPlaceholders = [
   "photo-1495474472287-4d71bcdd2085",
 ];
 const days = ["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+
+function revealImage(event: React.SyntheticEvent<HTMLImageElement>) {
+  event.currentTarget.classList.add("image-loaded");
+}
 
 function PageHero({ eyebrow, title, subtitle, image }: { eyebrow: string; title: string; subtitle: string; image: string }) {
   return <section className="editorial-hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(30,23,19,.78),rgba(30,23,19,.18)),url("${imageUrl(image)}")` }}>
@@ -25,7 +30,7 @@ function Gallery({ images }: { images: string[] }) {
   const isPlaceholder = images.length === 0;
   const pictures = isPlaceholder ? galleryPlaceholders : images;
   return <div className="editorial-gallery">
-    {pictures.map((src, index) => <figure key={`${src}-${index}`}><img src={imageUrl(src)} alt={isPlaceholder ? "Representative cafe photography; replace in Website Settings" : `SHAHI CAFE gallery ${index + 1}`} loading="lazy" onError={handleImageError} />{isPlaceholder && <figcaption>Representative cafe photography</figcaption>}</figure>)}
+    {pictures.map((src, index) => <figure key={`${src}-${index}`}><img className="image-fade-in" src={imageUrl(src)} alt={isPlaceholder ? "Representative cafe photography; replace in Website Settings" : `SHAHI CAFE gallery ${index + 1}`} loading="lazy" decoding="async" onLoad={revealImage} onError={handleImageError} />{isPlaceholder && <figcaption>Representative cafe photography</figcaption>}</figure>)}
   </div>;
 }
 
@@ -35,12 +40,12 @@ export function StoryPage({ settings }: { settings: SiteSettings }) {
     <section className="story-introduction"><span className="eyebrow eyebrow-dark">A PLACE TO PAUSE</span><h2>Made for good moments<br />and <em>good company.</em></h2><p>{settings.story.intro}</p></section>
     <section className="story-chapters">
       <article><span>01 / THE BEGINNING</span><h2>Every story starts<br />somewhere.</h2><p>{settings.story.beginning}</p></article>
-      <div className="chapter-image chapter-image-one"><img src={imageUrl("photo-1493857671505-72967e2e2760")} alt="Warm cafe interior" loading="lazy" onError={handleImageError} /></div>
-      <div className="chapter-image chapter-image-two"><img src={imageUrl("photo-1442512595331-e89e73853f31")} alt="Coffee being prepared" loading="lazy" onError={handleImageError} /></div>
+      <div className="chapter-image chapter-image-one"><img className="image-fade-in" src={imageUrl("photo-1493857671505-72967e2e2760")} alt="Warm cafe interior" loading="lazy" decoding="async" onLoad={revealImage} onError={handleImageError} /></div>
+      <div className="chapter-image chapter-image-two"><img className="image-fade-in" src={imageUrl("photo-1442512595331-e89e73853f31")} alt="Coffee being prepared" loading="lazy" decoding="async" onLoad={revealImage} onError={handleImageError} /></div>
       <article><span>02 / OUR PHILOSOPHY</span><h2>Care in every<br /><em>little detail.</em></h2><p>{settings.story.philosophy}</p></article>
       <article><span>03 / OUR COFFEE</span><h2>A better kind<br />of <em>daily ritual.</em></h2><p>{settings.story.coffee}</p></article>
-      <div className="chapter-image chapter-image-three"><img src={imageUrl("photo-1509042239860-f550ce710b93")} alt="A cup of freshly served coffee" loading="lazy" onError={handleImageError} /></div>
-      <div className="chapter-image chapter-image-four"><img src={imageUrl("photo-1553909489-cd47e0ef937f")} alt="Cafe food photo unavailable" loading="lazy" onError={handleImageError} /></div>
+      <div className="chapter-image chapter-image-three"><img className="image-fade-in" src={imageUrl("photo-1509042239860-f550ce710b93")} alt="A cup of freshly served coffee" loading="lazy" decoding="async" onLoad={revealImage} onError={handleImageError} /></div>
+      <div className="chapter-image chapter-image-four"><img className="image-fade-in" src={imageUrl("photo-1553909489-cd47e0ef937f")} alt="Cafe food photo unavailable" loading="lazy" decoding="async" onLoad={revealImage} onError={handleImageError} /></div>
       <article><span>04 / OUR FOOD</span><h2>Thoughtfully made.<br /><em>Easy to love.</em></h2><p>{settings.story.food}</p></article>
     </section>
     <section className="story-values"><span className="eyebrow eyebrow-dark">WHY SHAHI CAFE</span><h2>A little more <em>thoughtful.</em></h2><p>{settings.story.whyChoose}</p><div className="story-value-points"><span><Coffee />A considered cup</span><span><UtensilsCrossed />Food made with care</span><span><Check />A welcome for everyone</span></div></section>
@@ -105,8 +110,8 @@ export function ReviewsPage({ settings, notify }: { settings: SiteSettings; noti
       </div>
       {busy ? <div className="review-skeletons">{[1, 2, 3, 4].map((i) => <div key={i} className="review-skeleton" />)}</div>
         : visibleItems.length ? <div className="review-product-grid">{visibleItems.map((item) => <article className="review-product-card" key={item.id}>
-          <div className="review-product-image"><img src={imageUrl(item.image)} alt={item.name} loading="lazy" onError={handleImageError} /><span>{item.category}</span></div>
-          <div className="review-product-copy"><h3>{item.name}</h3><div className="review-product-rating">{item.reviewCount ? <><StarRow rating={item.averageRating} /><strong>{item.averageRating.toFixed(1)}</strong><small>({item.reviewCount})</small>{Boolean(item.demoReviewCount) && <small>{item.demoReviewCount} demo</small>}</> : item.demoReviewCount ? <small>{item.demoReviewCount} demo {item.demoReviewCount === 1 ? "example" : "examples"} · not customer ratings</small> : <small>No reviews yet</small>}<b>{money(item.price)}</b></div>
+          <div className="review-product-image"><img className="image-fade-in" src={imageUrl(item.image)} alt={item.name} loading="lazy" decoding="async" onLoad={revealImage} onError={handleImageError} /><span>{item.category}</span></div>
+          <div className="review-product-copy"><h3>{item.name}</h3><div className="review-product-rating">{item.reviewCount ? <><StarRow rating={item.averageRating} /><strong>{item.averageRating.toFixed(1)}</strong><small>({item.reviewCount})</small>{Boolean(item.demoReviewCount) && <small>{item.demoReviewCount} demo</small>}</> : item.demoReviewCount ? <small>{item.demoReviewCount} demo {item.demoReviewCount === 1 ? "example" : "examples"} · not customer ratings</small> : <small>No reviews yet</small>}</div><PriceTag className="review-product-price" price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} />
             <div className="review-product-actions"><button className="button button-dark" onClick={() => setSelected({ item, mode: "write" })}>Write a review <Send size={14} /></button><button className="button button-outline" onClick={() => setSelected({ item, mode: "view" })}>View reviews</button></div>
           </div>
         </article>)}</div>
@@ -129,6 +134,45 @@ function reviewToken() {
     window.localStorage.setItem(key, token);
   }
   return token;
+}
+
+function ReviewDialogOverlay({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+      }
+    };
+
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    overlayRef.current?.querySelector<HTMLButtonElement>(".modal-close")?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, []);
+
+  return createPortal(
+    <div
+      ref={overlayRef}
+      className="overlay review-overlay modal-overlay"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onCloseRef.current();
+      }}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
 }
 
 function ReviewForm({ item, requirePurchase, notify, onClose, onSubmitted }: { item: MenuReviewSummary; requirePurchase: boolean; notify: (message: string, tone?: "success" | "error") => void; onClose: () => void; onSubmitted: () => Promise<void> }) {
@@ -160,7 +204,7 @@ function ReviewForm({ item, requirePurchase, notify, onClose, onSubmitted }: { i
       setSaving(false);
     }
   };
-  return <div className="overlay review-overlay modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+  return <ReviewDialogOverlay onClose={onClose}>
     <form className="review-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="review-form-title">
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close review form"><X /></button>
       <span className="eyebrow eyebrow-dark">YOUR EXPERIENCE MATTERS</span><h2 id="review-form-title">Review {item.name}</h2><p className="review-dialog-note">Your review will appear after our team approves it.</p>
@@ -171,21 +215,42 @@ function ReviewForm({ item, requirePurchase, notify, onClose, onSubmitted }: { i
       <label className="form-label">Add a food photo <span>OPTIONAL</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setPhoto(event.target.files?.[0] || null)} /><small>JPG, PNG, or WebP · up to 5 MB</small></label>
       <button className="button button-dark review-submit" disabled={saving}>{saving ? "Saving your review…" : <>Submit review <ArrowRight size={16} /></>}</button>
     </form>
-  </div>;
+  </ReviewDialogOverlay>;
 }
 
 function ReviewListDialog({ item, onClose }: { item: MenuReviewSummary; onClose: () => void }) {
   const [reviews, setReviews] = useState<CustomerReview[]>([]);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
-    api<CustomerReview[]>(`/api/reviews/items/${item.id}`).then(setReviews).catch((reason: Error) => setError(reason.message));
-  }, [item.id]);
-  return <div className="overlay review-overlay modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-    <div className="review-dialog review-list-dialog" role="dialog" aria-modal="true" aria-labelledby="review-list-title"><button className="modal-close" onClick={onClose} aria-label="Close reviews"><X /></button>
+    let active = true;
+    const loadReviews = async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const result = await api<CustomerReview[]>(`/api/reviews/items/${item.id}`);
+        if (active) setReviews(result);
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : "Unable to load reviews.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void loadReviews();
+    return () => {
+      active = false;
+    };
+  }, [item.id, retry]);
+  return <ReviewDialogOverlay onClose={onClose}>
+    <div className="review-dialog review-list-dialog" role="dialog" aria-modal="true" aria-labelledby="review-list-title"><button type="button" className="modal-close" onClick={onClose} aria-label="Close reviews"><X /></button>
       <span className="eyebrow eyebrow-dark">CUSTOMER NOTES & DEMO EXAMPLES</span><h2 id="review-list-title">Reviews for {item.name}</h2>
-      {error ? <div className="empty-menu">{error}</div> : !reviews.length ? <div className="review-empty-state"><Star size={24} /><strong>No approved reviews yet</strong><span>Be the first to share your experience.</span></div> : <div className="review-list">{reviews.map((review) => <article key={review.id} className="customer-review"><div className="customer-review-heading"><div><strong>{review.customerName}</strong>{review.isDemo && <span className="demo-review-label">DEMO · NOT CUSTOMER FEEDBACK</span>}{!review.isDemo && review.verified && <span className="verified-purchase"><Check size={12} /> Verified purchase</span>}</div><small>{new Date(`${review.createdAt.replace(" ", "T")}Z`).toLocaleDateString()}</small></div><StarRow rating={review.rating} /><p>{review.content}</p>{review.photoUrl && <img className="customer-review-photo" src={imageUrl(review.photoUrl)} alt={`Photo shared by ${review.customerName}`} loading="lazy" onError={handleImageError} />}</article>)}</div>}
+      {loading ? <div className="review-load-state" role="status">Loading reviews…</div>
+        : error ? <div className="review-load-state review-load-error" role="alert"><strong>We couldn’t load the reviews.</strong><span>{error}</span><button type="button" className="button button-outline review-retry-button" onClick={() => setRetry((current) => current + 1)}>Try again</button></div>
+          : !reviews.length ? <div className="review-empty-state" role="status"><Star size={24} /><strong>No approved reviews yet</strong><span>Be the first to share your experience.</span></div>
+            : <div className="review-list">{reviews.map((review) => <article key={review.id} className="customer-review"><div className="customer-review-heading"><div><strong>{review.customerName}</strong>{review.isDemo && <span className="demo-review-label">DEMO · NOT CUSTOMER FEEDBACK</span>}{!review.isDemo && review.verified && <span className="verified-purchase"><Check size={12} /> Verified purchase</span>}</div><small>{new Date(`${review.createdAt.replace(" ", "T")}Z`).toLocaleDateString()}</small></div><StarRow rating={review.rating} /><p>{review.content}</p>{review.photoUrl && <img className="customer-review-photo image-fade-in" src={imageUrl(review.photoUrl)} alt={`Photo shared by ${review.customerName}`} loading="lazy" decoding="async" onLoad={revealImage} onError={handleImageError} />}</article>)}</div>}
     </div>
-  </div>;
+  </ReviewDialogOverlay>;
 }
 
 export function VisitPage({ settings }: { settings: SiteSettings }) {
@@ -199,10 +264,10 @@ export function VisitPage({ settings }: { settings: SiteSettings }) {
     <section className="location-section"><div className="location-map">
       {settings.mapEmbedUrl ? <iframe title="SHAHI CAFE Google Maps location" src={settings.mapEmbedUrl} loading="lazy" referrerPolicy="no-referrer-when-downgrade" allowFullScreen /> : <div className="map-placeholder"><span><MapPin size={28} /></span><strong>Map location not set yet</strong><p>Add a Google Maps embed URL in Website Settings to show the real cafe location here.</p></div>}
     </div><div className="location-details"><span className="eyebrow eyebrow-dark">PLAN YOUR VISIT</span><h2>Easy to find.<br /><em>Lovely to stay.</em></h2><p>{hasAddress ? settings.address : "The cafe address will appear here once configured by the SHAHI CAFE team."}</p>
-      {directions ? <a className="button button-dark" href={directions} target="_blank" rel="noreferrer">Get directions <ArrowUpRight size={16} /></a> : <button className="button button-disabled" disabled>Directions available soon</button>}
+      {directions ? <a className="button button-dark" href={directions} target="_blank" rel="noopener noreferrer">Get directions <ArrowUpRight size={16} /></a> : <button className="button button-disabled" disabled>Directions available soon</button>}
       <dl className="visit-contact-list"><div><dt>Call</dt><dd>{settings.phone ? <a href={`tel:${settings.phone.replace(/[^\d+]/g, "")}`}>{settings.phone}</a> : "Phone number not set"}</dd></div><div><dt>Email</dt><dd>{settings.email ? <a href={`mailto:${settings.email}`}>{settings.email}</a> : "Email not set"}</dd></div></dl>
       <div className="visit-contact-actions">{settings.phone ? <a className="button button-outline" href={`tel:${settings.phone.replace(/[^\d+]/g, "")}`}>Call now <ArrowUpRight size={14} /></a> : <button className="button button-disabled" disabled>Call details soon</button>}{settings.email ? <a className="button button-outline" href={`mailto:${settings.email}`}>Contact us <ArrowUpRight size={14} /></a> : <button className="button button-disabled" disabled>Contact details soon</button>}</div>
-      <div className="visit-socials"><span>Follow SHAHI CAFE</span>{settings.social.instagram && <a href={settings.social.instagram} target="_blank" rel="noreferrer">Instagram <ArrowUpRight size={11} /></a>}{settings.social.facebook && <a href={settings.social.facebook} target="_blank" rel="noreferrer">Facebook <ArrowUpRight size={11} /></a>}{settings.social.tiktok && <a href={settings.social.tiktok} target="_blank" rel="noreferrer">TikTok <ArrowUpRight size={11} /></a>}{!settings.social.instagram && !settings.social.facebook && !settings.social.tiktok && <small>Social links will appear when configured.</small>}</div>
+      <div className="visit-socials"><span>Follow SHAHI CAFE</span>{settings.social.instagram && <a href={settings.social.instagram} target="_blank" rel="noopener noreferrer">Instagram <ArrowUpRight size={11} /></a>}{settings.social.facebook && <a href={settings.social.facebook} target="_blank" rel="noopener noreferrer">Facebook <ArrowUpRight size={11} /></a>}{settings.social.tiktok && <a href={settings.social.tiktok} target="_blank" rel="noopener noreferrer">TikTok <ArrowUpRight size={11} /></a>}{!settings.social.instagram && !settings.social.facebook && !settings.social.tiktok && <small>Social links will appear when configured.</small>}</div>
     </div></section>
     <section className="hours-section"><div className="page-section-heading"><span className="eyebrow eyebrow-dark">OPENING HOURS</span><h2>Make a little time<br />for <em>something good.</em></h2><p>Hours are set by the cafe team and may change on holidays.</p></div><div className="hours-card">{days.map((day) => {
       const hours = settings.hours[day];

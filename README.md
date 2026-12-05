@@ -178,6 +178,9 @@ The `.env.example` file documents the supported variables. Keep real credentials
 | `NODE_ENV` | Set to `production` when running the deployed application. |
 | `SITE_URL` | Real production origin, used for server-side SEO and same-origin checks. Required in production. |
 | `VITE_SITE_URL` | The same production origin, provided before building to generate canonical and social metadata. |
+| `VITE_API_URL` | Optional API origin. Leave empty when the frontend and API use the same origin; set to an HTTPS origin for a separately hosted API. |
+| `CORS_ORIGINS` | Optional comma-separated list of exact frontend origins allowed to call a separately hosted API. |
+| `SESSION_COOKIE_SAME_SITE` | Session cookie policy (`lax` by default; use `none` only for cross-site HTTPS deployments). |
 | `TRUST_PROXY_HOPS` | Number of trusted reverse proxies in front of Express; use `1` on Vercel. |
 | `DATABASE_URL` | Supabase transaction-pooler PostgreSQL URL; Vercel only. |
 | `SUPABASE_URL` | Supabase project URL; Vercel only. |
@@ -187,6 +190,8 @@ The `.env.example` file documents the supported variables. Keep real credentials
 | `SUPABASE_DB_CA_CERT_BASE64` | Optional base64-encoded Supabase database root certificate for TLS certificate verification. |
 
 Do not use localhost as the production site URL. Until a real domain is configured, production sitemap and canonical URLs cannot be finalized.
+
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for the Vercel environment variables, routing, and download setup.
 
 ## Database
 

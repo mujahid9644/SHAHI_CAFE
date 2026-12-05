@@ -7,6 +7,7 @@ import {
   defaultBillSettings,
   formatBillPdfMoney,
   normalizeBillItems,
+  normalizePricedBillItems,
   normalizeBillOverrides,
   normalizeBillSettings,
 } from "./bills.js";
@@ -81,6 +82,37 @@ test("manual and add-on bill items are normalized without altering source orders
   assert.equal(result.billNumber, "SC-1234ABCD");
   assert.equal(result.paymentStatus, "Paid");
   assert.equal(result.totals.total, 440);
+});
+
+test("priced bill items accept custom lines and snapshot the effective menu price", async () => {
+  const menuItem = {
+    id: 1,
+    name: "test",
+    price: 4000,
+    discountType: "percent",
+    discountValue: 15,
+  };
+  const result = await normalizePricedBillItems([
+    { name: "test", quantity: 1, unitPrice: 4000, menuItemId: 1 },
+    { name: "Extra sauce", quantity: 1, unitPrice: 100 },
+  ], {
+    lookupMenuItem: async (id) => id === menuItem.id ? menuItem : null,
+    now: new Date("2026-12-05T00:00:00.000Z"),
+  });
+
+  assert.equal(result.subtotal, 3500);
+  assert.deepEqual(result.items, [
+    { name: "test", quantity: 1, unitPrice: 3400, menuItemId: 1, originalPrice: 4000, chargedPrice: 3400, discountLabel: "15% OFF" },
+    { name: "Extra sauce", quantity: 1, unitPrice: 100, originalPrice: 100, chargedPrice: 100, discountLabel: "" },
+  ]);
+  await assert.rejects(
+    normalizePricedBillItems([{ name: "Free extra", quantity: 1, unitPrice: 0 }], { lookupMenuItem: async () => null }),
+    /Custom item price must be greater than zero/,
+  );
+  await assert.rejects(
+    normalizePricedBillItems([{ name: "Unavailable", quantity: 1, unitPrice: 100, menuItemId: 2 }], { lookupMenuItem: async () => null }),
+    /selected menu item is no longer available/,
+  );
 });
 
 test("bill settings and per-copy edits are validated without changing order totals", async () => {

@@ -84,7 +84,7 @@ function conflict(message) {
 function insertManualOrder(tx, snapshot, orderId, updatedAt, recordedBy, asyncMode) {
   const order = snapshot.order;
   const discount = snapshot.overrides.discount ?? 0;
-  const total = Math.max(0, order.subtotal - discount);
+  const total = snapshot.total;
   const tableNumber = order.tableNumber || "Counter";
   const record = (operation) => operation(
     "INSERT INTO orders (id,table_id,table_number,order_type,customer_phone,customer_name,instructions,status,subtotal,discount,coupon_code,total,created_at) VALUES (?,NULL,?,'dine_in',?,?,?,'Completed',?,?, '',?,?)",
@@ -134,6 +134,33 @@ function insertManualOrder(tx, snapshot, orderId, updatedAt, recordedBy, asyncMo
       }
     };
   return addItems();
+}
+
+export async function syncManualBillPayment(db, orderId, paidBalance, updatedAt) {
+  const records = await db.prepare("SELECT id,bill_data AS billData FROM bill_records WHERE order_id=? AND mode='manual'").all(orderId);
+  const methods = await db.prepare(`
+    SELECT DISTINCT t.payment_method AS paymentMethod FROM payment_transactions t
+    WHERE t.order_id=? AND t.transaction_type='payment' AND NOT EXISTS (
+      SELECT 1 FROM payment_transactions v WHERE v.transaction_type='void' AND v.reference_transaction_id=t.id
+    )
+  `).all(orderId);
+  const paymentMethods = methods.map((entry) => entry.paymentMethod).filter(Boolean);
+  for (const record of records) {
+    const snapshot = JSON.parse(record.billData);
+    const total = Number(snapshot.total);
+    const paymentStatus = paidBalance >= total ? "paid" : paidBalance > 0 ? "partially_paid" : "unpaid";
+    snapshot.paymentStatus = paymentStatus;
+    snapshot.order.paidBalance = paidBalance;
+    snapshot.order.total = total;
+    snapshot.order.paymentMethods = paymentMethods;
+    snapshot.order.billPaymentStatus = paymentStatus === "paid"
+      ? "Paid" : paymentStatus === "partially_paid" ? "Partially paid" : "Unpaid";
+    await db.prepare(`
+      UPDATE bill_records
+      SET total=?,payment_status=?,bill_data=?,updated_at=?
+      WHERE id=?
+    `).run(total, paymentStatus, JSON.stringify(snapshot), updatedAt, record.id);
+  }
 }
 
 export async function issueManualBillOrder(db, snapshot, updatedAt, recordedBy, asyncDatabase = false) {

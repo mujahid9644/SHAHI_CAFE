@@ -1679,6 +1679,10 @@ function AdminDashboard({ email, menuCategories, refreshMenuCategories, notify, 
     };
   }, [mobileNavOpen]);
 
+  useEffect(() => {
+    mobileNavRef.current?.querySelector<HTMLButtonElement>(".admin-nav-active")?.scrollIntoView({ block: "nearest" });
+  }, [section]);
+
   const loadDashboard = useCallback(async (silent = false) => {
     try {
       const data = await api<DashboardData>("/api/admin/dashboard");
@@ -1778,23 +1782,27 @@ function AdminDashboard({ email, menuCategories, refreshMenuCategories, notify, 
 
   return <div className="admin-shell">
     {mobileNavOpen && <button className="admin-mobile-nav-backdrop" type="button" aria-label="Close admin navigation" onClick={() => { setMobileNavOpen(false); mobileNavToggleRef.current?.focus(); }} />}
-    <aside id="admin-navigation" ref={mobileNavRef} className={`admin-sidebar ${mobileNavOpen ? "admin-sidebar-open" : ""}`}>
-      <div className="admin-brand"><img src="/logo.png" alt="SHAHI CAFE" /><span>BACK OFFICE<small>CAFE MANAGEMENT</small></span></div>
-      <div className="admin-workspace"><span className="online-dot" />CAFE WORKSPACE <ChevronDown size={14} /></div>
-      <span className="sidebar-label">WORKSPACE</span>
-      <nav className="admin-nav">
-        <AdminNavButton icon={<LayoutDashboard size={17} />} label="Overview" active={section === "Overview"} onClick={() => switchSection("Overview")} />
-        <AdminNavButton icon={<ShoppingCart size={17} />} label="Orders" badge={dashboard?.pending || 0} active={section === "Orders"} onClick={() => switchSection("Orders")} />
-        <AdminNavButton icon={<FileText size={17} />} label="Bills" active={section === "Bills"} onClick={() => switchSection("Bills")} />
-        <AdminNavButton icon={<UtensilsCrossed size={17} />} label="Menu" active={section === "Menu"} onClick={() => switchSection("Menu")} />
-        <AdminNavButton icon={<Table2 size={17} />} label="Tables & QR" active={section === "Tables"} onClick={() => switchSection("Tables")} />
-        <AdminNavButton icon={<BadgePercent size={17} />} label="Offers" active={section === "Offers"} onClick={() => switchSection("Offers")} />
-        <AdminNavButton icon={<Banknote size={17} />} label="Finance" active={section === "Finance"} onClick={() => switchSection("Finance")} />
-        <AdminNavButton icon={<Database size={17} />} label="Data Exports" active={section === "Data Exports"} onClick={() => switchSection("Data Exports")} />
-        <AdminNavButton icon={<Star size={17} />} label="Reviews" active={section === "Reviews"} onClick={() => switchSection("Reviews")} />
-        <AdminNavButton icon={<Settings2 size={17} />} label="Website Settings" active={section === "Website Settings"} onClick={() => switchSection("Website Settings")} />
-      </nav>
-      <div className="sidebar-note"><span><Sparkles size={15} /></span><strong>A small reminder</strong><p>Great hospitality is in all the little things.</p></div>
+    <aside id="admin-navigation" ref={mobileNavRef} className={`admin-sidebar ${mobileNavOpen ? "admin-sidebar-open" : ""}`} role={mobileNavOpen ? "dialog" : undefined} aria-modal={mobileNavOpen || undefined} aria-labelledby={mobileNavOpen ? "admin-navigation-title" : undefined}>
+      <div className="admin-sidebar-top">
+        <div className="admin-brand"><img src="/logo.png" alt="SHAHI CAFE" /><span id="admin-navigation-title">BACK OFFICE<small>CAFE MANAGEMENT</small></span></div>
+        <div className="admin-workspace"><span className="online-dot" />CAFE WORKSPACE <ChevronDown size={14} /></div>
+      </div>
+      <div className="admin-sidebar-scroll">
+        <span className="sidebar-label">WORKSPACE</span>
+        <nav className="admin-nav">
+          <AdminNavButton icon={<LayoutDashboard size={17} />} label="Overview" active={section === "Overview"} onClick={() => switchSection("Overview")} />
+          <AdminNavButton icon={<ShoppingCart size={17} />} label="Orders" badge={dashboard?.pending || 0} active={section === "Orders"} onClick={() => switchSection("Orders")} />
+          <AdminNavButton icon={<FileText size={17} />} label="Bills" active={section === "Bills"} onClick={() => switchSection("Bills")} />
+          <AdminNavButton icon={<UtensilsCrossed size={17} />} label="Menu" active={section === "Menu"} onClick={() => switchSection("Menu")} />
+          <AdminNavButton icon={<Table2 size={17} />} label="Tables & QR" active={section === "Tables"} onClick={() => switchSection("Tables")} />
+          <AdminNavButton icon={<BadgePercent size={17} />} label="Offers" active={section === "Offers"} onClick={() => switchSection("Offers")} />
+          <AdminNavButton icon={<Banknote size={17} />} label="Finance" active={section === "Finance"} onClick={() => switchSection("Finance")} />
+          <AdminNavButton icon={<Database size={17} />} label="Data Exports" active={section === "Data Exports"} onClick={() => switchSection("Data Exports")} />
+          <AdminNavButton icon={<Star size={17} />} label="Reviews" active={section === "Reviews"} onClick={() => switchSection("Reviews")} />
+          <AdminNavButton icon={<Settings2 size={17} />} label="Website Settings" active={section === "Website Settings"} onClick={() => switchSection("Website Settings")} />
+        </nav>
+        <div className="sidebar-note"><span><Sparkles size={15} /></span><strong>A small reminder</strong><p>Great hospitality is in all the little things.</p></div>
+      </div>
       <div className="admin-profile"><span className="profile-avatar">{email.slice(0, 1).toUpperCase()}</span><div><strong>{email.split("@")[0]}</strong><small>Administrator</small></div><button onClick={handleLogout} title="Sign out" aria-label="Sign out"><LogOut size={17} /></button></div>
     </aside>
     <main className="admin-main">

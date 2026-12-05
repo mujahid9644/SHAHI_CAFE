@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import Database from "better-sqlite3";
-import { issueManualBillOrder, saveBillRecord } from "./bill-records.js";
+import { issueManualBillOrder, saveBillRecord, syncManualBillPayment } from "./bill-records.js";
 
 function createBillRecordsDatabase() {
   const db = new Database(":memory:");
@@ -173,6 +173,52 @@ test("issuing an unpaid manual bill creates the order without a Finance payment"
     assert.match(record.orderId, /^SC-[A-F0-9]{32}$/);
     assert.equal(db.prepare("SELECT status FROM orders").get().status, "Completed");
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM payment_transactions").get().count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("manual order totals include bill tax and service charges", async () => {
+  const db = createBillRecordsDatabase();
+  try {
+    const snapshot = manualSnapshot({ paymentStatus: "unpaid", total: 210 });
+    snapshot.settings.taxPercent = 5;
+    const record = await issueManualBillOrder(db, snapshot, "2026-12-04 10:01:00", "admin@example.test");
+    const order = db.prepare("SELECT subtotal,discount,total FROM orders").get();
+
+    assert.deepEqual(order, { subtotal: 220, discount: 20, total: 210 });
+    assert.equal(record.total, 210);
+  } finally {
+    db.close();
+  }
+});
+
+test("manual bill record payment status follows recorded payment transactions", async () => {
+  const db = createBillRecordsDatabase();
+  try {
+    const record = await issueManualBillOrder(db, manualSnapshot({ paymentStatus: "unpaid" }), "2026-12-04 10:01:00", "admin@example.test");
+    db.prepare(`INSERT INTO payment_transactions
+      (id,order_id,transaction_type,payment_method,amount,reference,idempotency_key,recorded_by,created_at)
+      VALUES ('payment-1',?,'payment','cash',100,'Bill SC-1234ABCD','key-1','admin@example.test','2026-12-04 10:02:00')`).run(record.orderId);
+
+    await syncManualBillPayment(db, record.orderId, 100, "2026-12-04 10:02:00");
+    let updated = db.prepare("SELECT payment_status AS paymentStatus,bill_data AS billData FROM bill_records WHERE id=?").get(record.id);
+    let snapshot = JSON.parse(updated.billData);
+    assert.equal(updated.paymentStatus, "partially_paid");
+    assert.equal(snapshot.paymentStatus, "partially_paid");
+    assert.equal(snapshot.order.billPaymentStatus, "Partially paid");
+    assert.deepEqual(snapshot.order.paymentMethods, ["cash"]);
+
+    db.prepare(`INSERT INTO payment_transactions
+      (id,order_id,transaction_type,payment_method,amount,reference,idempotency_key,recorded_by,created_at)
+      VALUES ('payment-2',?,'payment','card',100,'Bill SC-1234ABCD','key-2','admin@example.test','2026-12-04 10:03:00')`).run(record.orderId);
+    await syncManualBillPayment(db, record.orderId, 200, "2026-12-04 10:03:00");
+    updated = db.prepare("SELECT payment_status AS paymentStatus,bill_data AS billData FROM bill_records WHERE id=?").get(record.id);
+    snapshot = JSON.parse(updated.billData);
+    assert.equal(updated.paymentStatus, "paid");
+    assert.equal(snapshot.paymentStatus, "paid");
+    assert.equal(snapshot.order.paidBalance, 200);
+    assert.deepEqual(snapshot.order.paymentMethods, ["cash", "card"]);
   } finally {
     db.close();
   }

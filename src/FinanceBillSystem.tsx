@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileText, Info, Plus, Printer, RefreshCw, Save, Search, Settings2, Trash2 } from "lucide-react";
+import { Check, Download, FileText, Info, Plus, Printer, RefreshCw, Save, Search, Settings2, Trash2, X } from "lucide-react";
 import QRCode from "qrcode";
 import { api, downloadFile, json } from "./api";
 import { PriceTag } from "./PriceTag";
@@ -122,6 +122,8 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
   const [mode, setMode] = useState<"order" | "manual">("order");
   const [extraItems, setExtraItems] = useState<BillLine[]>([]);
   const [menuQuery, setMenuQuery] = useState("");
+  const [menuCategoryFilter, setMenuCategoryFilter] = useState("All");
+  const [recentlyAddedMenuItem, setRecentlyAddedMenuItem] = useState<number | null>(null);
   const [customItemName, setCustomItemName] = useState("");
   const [customItemPrice, setCustomItemPrice] = useState("");
   const [manualToken, setManualToken] = useState(newDraftToken);
@@ -133,11 +135,14 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
   const [paymentStatus, setPaymentStatus] = useState<"paid" | "unpaid">("unpaid");
   const [query, setQuery] = useState("");
   const [recordSearch, setRecordSearch] = useState("");
+  const [recordStatusFilter, setRecordStatusFilter] = useState<"all" | "paid" | "unpaid">("all");
   const [billRecords, setBillRecords] = useState<BillRecord[]>([]);
   const [recordsLoading, setRecordsLoading] = useState(true);
   const [recordsError, setRecordsError] = useState("");
   const [recordsRevision, setRecordsRevision] = useState(0);
   const [recordActionId, setRecordActionId] = useState("");
+  const [savedPaymentMethods, setSavedPaymentMethods] = useState<Record<string, string>>({});
+  const [previewExpanded, setPreviewExpanded] = useState(false);
   const [billData, setBillData] = useState<BillData | null>(null);
   const [edits, setEdits] = useState<BillEdits>({ discount: 0, customerName: "", note: "" });
   const [includeQr, setIncludeQr] = useState(false);
@@ -289,10 +294,30 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
   const discountValid = Boolean(currentOrder && Number.isSafeInteger(edits.discount)
     && edits.discount >= 0 && edits.discount <= currentOrder.subtotal);
   const canPrint = Boolean(currentBillData && currentOrder?.items.length && discountValid);
+  const menuCategories = useMemo(() => [
+    "All",
+    ...new Set(menuItems.map((item) => item.category.trim()).filter((category) => Boolean(category) && category !== "All")),
+  ], [menuItems]);
   const visibleMenuItems = useMemo(() => {
     const needle = menuQuery.trim().toLowerCase();
-    return menuItems.filter((item) => !needle || `${item.name} ${item.category}`.toLowerCase().includes(needle)).slice(0, 8);
-  }, [menuItems, menuQuery]);
+    return menuItems.filter((item) => (menuCategoryFilter === "All" || item.category === menuCategoryFilter)
+      && (!needle || `${item.name} ${item.category}`.toLowerCase().includes(needle)));
+  }, [menuCategoryFilter, menuItems, menuQuery]);
+  const visibleBillRecords = useMemo(() => billRecords.filter((record) => recordStatusFilter === "all"
+    || (recordStatusFilter === "paid" ? record.paymentStatus === "paid" : record.paymentStatus !== "paid")), [billRecords, recordStatusFilter]);
+  const currentBillItemCount = currentOrder?.items.reduce((count, item) => count + item.quantity, 0) ?? 0;
+  const handleMenuListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    if (!buttons.length) return;
+    const target = event.target instanceof Element ? event.target.closest("button") : null;
+    const currentIndex = buttons.findIndex((button) => button === target);
+    const nextIndex = currentIndex < 0
+      ? event.key === "ArrowDown" ? 0 : buttons.length - 1
+      : (currentIndex + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    event.preventDefault();
+    buttons[nextIndex].focus();
+  };
   const addItem = (item: BillLine) => {
     setExtraItems((current) => [...current, item]);
   };
@@ -396,6 +421,7 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
     const printWindow = window.open("", "_blank");
     if (!printWindow) {
       setError("Allow pop-ups to open the printable bill.");
+      notify("Allow pop-ups to open the printable bill.", "error");
       return;
     }
     setProcessingBill(true);
@@ -425,7 +451,9 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
       printWindow.document.close();
     } catch (printError) {
       printWindow.close();
-      setError(printError instanceof Error ? printError.message : "Unable to prepare the bill for printing.");
+      const message = printError instanceof Error ? printError.message : "Unable to prepare the bill for printing.";
+      setError(message);
+      notify(message, "error");
     } finally {
       setProcessingBill(false);
     }
@@ -449,7 +477,9 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
       }
       setRecordsRevision((revision) => revision + 1);
     } catch (downloadError) {
-      setError(downloadError instanceof Error ? downloadError.message : "Unable to download the bill PDF.");
+      const message = downloadError instanceof Error ? downloadError.message : "Unable to download the bill PDF.";
+      setError(message);
+      notify(message, "error");
     } finally {
       setProcessingBill(false);
     }
@@ -458,6 +488,7 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
     const printWindow = window.open("", "_blank");
     if (!printWindow) {
       setRecordsError("Allow pop-ups to reprint a saved bill.");
+      notify("Allow pop-ups to reprint a saved bill.", "error");
       return;
     }
     setRecordActionId(`${record.id}:print`);
@@ -487,7 +518,9 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
       window.setTimeout(() => { printWindow.focus(); printWindow.print(); }, 350);
     } catch (loadError) {
       printWindow.close();
-      setRecordsError(loadError instanceof Error ? loadError.message : "Unable to load the saved bill.");
+      const message = loadError instanceof Error ? loadError.message : "Unable to load the saved bill.";
+      setRecordsError(message);
+      notify(message, "error");
     } finally {
       setRecordActionId("");
     }
@@ -501,14 +534,57 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
         `${record.billNumber}.pdf`,
       );
     } catch (downloadError) {
-      setRecordsError(downloadError instanceof Error ? downloadError.message : "Unable to download the saved bill.");
+      const message = downloadError instanceof Error ? downloadError.message : "Unable to download the saved bill.";
+      setRecordsError(message);
+      notify(message, "error");
     } finally {
       setRecordActionId("");
     }
   };
+  const recordSavedManualPayment = async (record: BillRecord) => {
+    if (!record.orderId || record.mode !== "manual" || record.paymentStatus === "paid") return;
+    const method = savedPaymentMethods[record.id] || "cash";
+    const fingerprint = `saved-manual:${record.orderId}:${record.total}:${method}`;
+    let idempotencyKey = billPaymentKeys.current.get(fingerprint);
+    if (!idempotencyKey) {
+      idempotencyKey = window.crypto.randomUUID();
+      billPaymentKeys.current.set(fingerprint, idempotencyKey);
+    }
+    setRecordActionId(`${record.id}:payment`);
+    setRecordsError("");
+    try {
+      const result = await api<{ recorded: boolean; amount: number }>("/api/admin/finance/bill-payments", json("POST", {
+        orderId: record.orderId,
+        items: [],
+        paymentMethod: method,
+        paymentStatus: "paid",
+        idempotencyKey,
+      }));
+      setRecordsRevision((revision) => revision + 1);
+      notify(result.recorded
+        ? `Payment recorded: ${money(result.amount, settings?.currencySymbol || "৳")}.`
+        : "This bill is already paid; no duplicate payment was added.");
+    } catch (paymentError) {
+      const message = paymentError instanceof Error ? paymentError.message : "Unable to record this bill payment.";
+      setRecordsError(message);
+      notify(message, "error");
+    } finally {
+      setRecordActionId("");
+    }
+  };
+  const previewPaymentStatus = (currentOrder && totals
+    ? currentOrder.billPaymentStatus || (currentOrder.paidBalance >= totals.total ? "Paid" : currentOrder.paidBalance > 0 ? "Partially paid" : "Unpaid")
+    : "Unpaid").replaceAll("_", " ");
+  const previewPaymentStatusClass = previewPaymentStatus.toLowerCase().replaceAll(" ", "-");
 
   return <section className="admin-page finance-bill-system" aria-labelledby="finance-bills-heading">
-    <div className="admin-page-heading"><div><span className="eyebrow">COUNTER & ONLINE ORDERS</span><h1 id="finance-bills-heading">Bills & invoices</h1><p>Combine an existing order with add-on items, or start a walk-in bill from scratch.</p></div><div className="admin-heading-actions"><span className="sync-chip"><span /> Bill settings saved</span></div></div>
+    <div className="admin-page-heading finance-bills-heading">
+      <div><span className="eyebrow">COUNTER & ONLINE ORDERS</span><h1 id="finance-bills-heading">Bills</h1><p>Build a bill, review the items, then adjust and issue it.</p></div>
+      <div className="admin-heading-actions">
+        <span className="finance-bill-number-chip">{currentBillData?.billNumber || (mode === "manual" && settings ? `${settings.billNumberPrefix}${manualToken}` : "Choose an order")}</span>
+        <span className="sync-chip"><span /> Bill settings saved</span>
+      </div>
+    </div>
     {loading && <div className="admin-loading" role="status">Loading orders, menu, and bill settings…</div>}
     {error && <div className="finance-error" role="alert">{error}</div>}
     <section className="admin-panel finance-bill-workspace">
@@ -526,58 +602,104 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
         <label>Phone (optional)<input maxLength={40} value={manualPhone} onChange={(event) => setManualPhone(event.target.value)} placeholder="Customer phone" /></label>
         <label>Table (optional)<input maxLength={20} value={manualTable} onChange={(event) => setManualTable(event.target.value)} placeholder="Table number" /></label>
       </div>}
-      {currentOrder && totals && currentBillData && settings && <div className="finance-bill-layout">
+      {currentOrder && totals && currentBillData && settings && <div className={`finance-bill-layout ${previewExpanded ? "finance-bill-preview-expanded" : ""}`}>
         <div className="finance-bill-preview-column">
-          <div className={`finance-bill-preview ${settings.paperSize === "80mm" ? "finance-bill-preview-thermal" : ""}`}>
+          <button type="button" className="finance-bill-preview-toggle" aria-expanded={previewExpanded} aria-controls="finance-bill-preview-card" onClick={() => setPreviewExpanded((expanded) => !expanded)}>
+            {previewExpanded ? "Hide bill preview" : "View bill preview"}
+          </button>
+          <div id="finance-bill-preview-card" className={`finance-bill-preview ${settings.paperSize === "80mm" ? "finance-bill-preview-thermal" : ""}`}>
             <header><img src={settings.logoUrl || "/logo.png"} alt={`${settings.cafeName} logo`} /><h3>{settings.cafeName}</h3>
               {[settings.address, settings.phone, settings.email, settings.vatBin ? `VAT / BIN: ${settings.vatBin}` : ""].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
             </header>
             <div className="finance-bill-meta"><strong>Bill {currentBillData.billNumber}</strong><span>{currentOrder.id.startsWith("SC-") ? `Order ${orderNumber(currentOrder.id)} · ` : ""}{formatTimestamp(currentOrder.createdAt)}</span></div>
             <div className="finance-bill-customer"><strong>{currentOrder.orderType === "manual" ? `Manual bill${currentOrder.tableNumber ? ` · Table ${currentOrder.tableNumber}` : ""}` : currentOrder.orderType === "online" ? "Online order" : `Table ${currentOrder.tableNumber || "—"}`}</strong><span>{edits.customerName || "Guest"}</span><span>{currentOrder.customerPhone || "Phone not provided"}</span></div>
             <table><thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Total</th></tr></thead><tbody>{currentOrder.items.map((item, index) => <tr key={`${item.name}-${index}`}><td>{item.name}{(item.originalPrice ?? item.unitPrice) > item.unitPrice && <small className="finance-bill-savings">You saved {money(((item.originalPrice ?? item.unitPrice) - item.unitPrice) * item.quantity, settings.currencySymbol)}{item.discountLabel && ` · ${item.discountLabel}`}</small>}</td><td>{item.quantity}</td><td><PriceTag className="finance-bill-price" price={item.originalPrice ?? item.unitPrice} finalPrice={item.unitPrice} hasDiscount={(item.originalPrice ?? item.unitPrice) > item.unitPrice} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} /></td><td>{money(item.unitPrice * item.quantity, settings.currencySymbol)}</td></tr>)}</tbody></table>
-            <div className="finance-bill-totals"><span>Subtotal<strong>{money(currentOrder.subtotal, settings.currencySymbol)}</strong></span><span>Discount{currentOrder.couponCode ? ` · ${currentOrder.couponCode}` : ""}<strong>{money(edits.discount, settings.currencySymbol)}</strong></span>
+            <div className="finance-bill-totals" aria-live="polite"><span>Subtotal<strong>{money(currentOrder.subtotal, settings.currencySymbol)}</strong></span><span>Discount{currentOrder.couponCode ? ` · ${currentOrder.couponCode}` : ""}<strong>{money(edits.discount, settings.currencySymbol)}</strong></span>
               {settings.taxPercent > 0 && <span>VAT ({settings.taxPercent}%)<strong>{money(totals.tax, settings.currencySymbol)}</strong></span>}
               {settings.serviceChargePercent > 0 && <span>Service charge ({settings.serviceChargePercent}%)<strong>{money(totals.serviceCharge, settings.currencySymbol)}</strong></span>}
-              <span className="finance-bill-grand-total">Grand total<strong>{money(totals.total, settings.currencySymbol)}</strong></span>
+              <span className="finance-bill-grand-total"><span>Grand total</span><strong>{money(totals.total, settings.currencySymbol)}</strong></span>
             </div>
-            <p className="finance-bill-payment"><strong>{currentOrder.billPaymentStatus || (currentOrder.paidBalance >= totals.total ? "Paid" : currentOrder.paidBalance > 0 ? "Partially paid" : "Unpaid")}</strong> · {currentOrder.paymentMethods.join(", ").replaceAll("_", " ") || "Payment not recorded"}</p>
+            <div className="finance-bill-payment" role="status" aria-live="polite">
+              <span className={`finance-bill-status-chip finance-bill-status-${previewPaymentStatusClass}`}>{previewPaymentStatus}</span>
+              <span>{currentOrder.paymentMethods.join(", ").replaceAll("_", " ") || "Payment not recorded"}</span>
+            </div>
             {edits.note && <p className="finance-bill-note"><strong>Note:</strong> {edits.note}</p>}
             {includeQr && qrData && <img className="finance-bill-qr" src={qrData} alt={`QR code for bill ${currentBillData.billNumber}`} />}
             <footer>{settings.footerMessage}</footer>
           </div>
-          <div className="finance-bill-actions"><button className="admin-action-button" type="button" disabled={!canPrint || processingBill} onClick={() => { void openPrintPreview(); }}><Printer size={15} /> {processingBill ? "Recording…" : mode === "order" && paymentStatus === "paid" && currentOrder.paidBalance < totals.total ? "Record & print" : "Print bill"}</button><button className="admin-action-button data-export-primary" type="button" disabled={!canPrint || processingBill} onClick={() => { void downloadPdf(); }}><Download size={15} /> {processingBill ? "Preparing…" : mode === "order" && paymentStatus === "paid" && currentOrder.paidBalance < totals.total ? "Record & download" : "Download PDF"}</button></div>
+          <div className="finance-bill-actions">
+            <div className="finance-bill-mobile-total" role="status" aria-live="polite"><small>Grand total</small><strong>{money(totals.total, settings.currencySymbol)}</strong></div>
+            <div className="finance-bill-action-buttons">
+              <button className="admin-action-button" type="button" disabled={!canPrint || processingBill} onClick={() => { void openPrintPreview(); }}>
+                {processingBill ? <span className="finance-bill-spinner" aria-hidden="true" /> : <Printer size={16} />}
+                {processingBill ? "Recording…" : mode === "order" && paymentStatus === "paid" && currentOrder.paidBalance < totals.total ? "Record & print" : "Print bill"}
+              </button>
+              <button className="admin-action-button data-export-primary" type="button" disabled={!canPrint || processingBill} onClick={() => { void downloadPdf(); }}>
+                {processingBill ? <span className="finance-bill-spinner" aria-hidden="true" /> : <Download size={16} />}
+                {processingBill ? "Preparing…" : mode === "order" && paymentStatus === "paid" && currentOrder.paidBalance < totals.total ? "Record & download" : "Download PDF"}
+              </button>
+            </div>
+          </div>
         </div>
         <div className="finance-bill-tools">
-          <section className="finance-bill-tool-panel">
-            <div><span className="panel-kicker">{mode === "order" ? "ADD-ONS" : "ITEMS"}</span><h3>{mode === "order" ? "Add to this bill" : "Build your bill"}</h3><p>{mode === "order" ? "Add items taken at the counter without changing the saved order." : "Choose menu items or add a custom item."}</p></div>
-            <label className="finance-bill-menu-search">Search menu<input type="search" value={menuQuery} onChange={(event) => setMenuQuery(event.target.value)} placeholder="Search food or drinks" /></label>
-            {visibleMenuItems.length ? <div className="finance-bill-menu-results">{visibleMenuItems.map((item) => <button type="button" key={item.id} disabled={extraItems.length >= 50} onClick={() => addItem({ name: item.name, quantity: 1, menuItemId: item.id, unitPrice: item.finalPrice ?? item.price, originalPrice: item.price, discountLabel: item.discountLabel })}><span><strong>{item.name}</strong><small>{item.category}</small></span><span><PriceTag price={item.price} finalPrice={item.finalPrice} hasDiscount={item.hasDiscount} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} /> <Plus size={14} /></span></button>)}</div> : <p className="finance-bill-tool-note">No menu items match. Add a custom item below.</p>}
+          <section className="finance-bill-tool-panel finance-bill-step-panel">
+            <div className="finance-bill-step-heading"><span className="finance-bill-step-number">1</span><div><span className="panel-kicker">STEP 1</span><h3>Add items</h3><p>{mode === "order" ? "Add items taken at the counter without changing the saved order." : "Choose from the menu or add a custom item."}</p></div></div>
+            <label className="finance-bill-menu-search"><span>Search menu</span><span className="finance-bill-menu-search-control"><Search size={16} /><input type="search" value={menuQuery} onChange={(event) => setMenuQuery(event.target.value)} placeholder="Find food or drinks" /><button type="button" aria-label="Clear menu search" onClick={() => setMenuQuery("")} disabled={!menuQuery}><X size={15} /></button></span></label>
+            <div className="finance-bill-category-filters" role="group" aria-label="Filter menu by category">
+              {menuCategories.map((category) => <button key={category} type="button" aria-pressed={menuCategoryFilter === category} className={menuCategoryFilter === category ? "finance-bill-category-active" : ""} onClick={() => setMenuCategoryFilter(category)}>
+                {category}<span>{category === "All" ? menuItems.length : menuItems.filter((item) => item.category === category).length}</span>
+              </button>)}
+            </div>
+            {loading ? <div className="finance-bill-menu-skeleton" role="status" aria-label="Loading menu items"><span /><span /><span /></div>
+              : visibleMenuItems.length ? <div className="finance-bill-menu-results" aria-label="Menu items" onKeyDown={handleMenuListKeyDown}>
+                {visibleMenuItems.map((item) => {
+                  const discounted = item.hasDiscount ?? (item.finalPrice !== undefined && item.finalPrice < item.price);
+                  return <button type="button" key={item.id} aria-label={`Add ${item.name} to bill`} disabled={extraItems.length >= 50} className={recentlyAddedMenuItem === item.id ? "finance-bill-menu-item-added" : ""} onClick={() => {
+                    addItem({ name: item.name, quantity: 1, menuItemId: item.id, unitPrice: item.finalPrice ?? item.price, originalPrice: item.price, discountLabel: item.discountLabel });
+                    setRecentlyAddedMenuItem(item.id);
+                    window.setTimeout(() => setRecentlyAddedMenuItem((current) => current === item.id ? null : current), 220);
+                  }}>
+                    <span className="finance-bill-menu-item-name"><strong>{item.name}</strong><small>{item.category}</small></span>
+                    <span className="finance-bill-menu-item-price"><PriceTag price={item.price} finalPrice={item.finalPrice} hasDiscount={discounted} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} />
+                      {discounted && <small className="finance-bill-discount-pill">{item.discountLabel || "Sale"}</small>}
+                      <span className="finance-bill-menu-add-icon">{recentlyAddedMenuItem === item.id ? <Check size={17} /> : <Plus size={17} />}</span>
+                    </span>
+                  </button>;
+                })}
+              </div> : <p className="finance-bill-tool-empty">{menuItems.length ? "No items match. Try another category or search." : "No menu items available. Add a custom item below."}</p>}
             <form className="finance-bill-custom-item" onSubmit={(event) => {
               event.preventDefault();
               const price = Number(customItemPrice);
-              if (!customItemName.trim() || !Number.isSafeInteger(price) || price < 0 || extraItems.length >= 50) return;
+              if (!customItemName.trim() || !Number.isSafeInteger(price) || price < 1 || extraItems.length >= 50) return;
               addItem({ name: customItemName.trim(), quantity: 1, unitPrice: price });
               setCustomItemName("");
               setCustomItemPrice("");
             }}>
-              <label>Custom item<input required maxLength={100} value={customItemName} onChange={(event) => setCustomItemName(event.target.value)} placeholder="e.g. Extra sauce" /></label>
-              <label>Unit price<input required type="number" min="0" max="1000000000" step="1" value={customItemPrice} onChange={(event) => setCustomItemPrice(event.target.value)} placeholder="৳" /></label>
+              <label>Custom item name<input required maxLength={100} value={customItemName} onChange={(event) => setCustomItemName(event.target.value)} placeholder="Item name" /><small className="finance-bill-field-error">Enter an item name.</small></label>
+              <label>Unit price<input required type="number" inputMode="decimal" min="1" max="1000000000" step="1" value={customItemPrice} onChange={(event) => setCustomItemPrice(event.target.value)} placeholder="Price (৳)" /><small className="finance-bill-field-error">Price must be greater than 0.</small></label>
               <button type="submit" className="admin-action-button" disabled={extraItems.length >= 50}><Plus size={14} /> Add item</button>
             </form>
+          </section>
+          <section className="finance-bill-tool-panel finance-bill-step-panel finance-bill-items-panel">
+            <div className="finance-bill-step-heading"><span className="finance-bill-step-number">2</span><div><span className="panel-kicker">STEP 2</span><h3>{mode === "order" ? "Review added items" : "Review items"}</h3><p>Adjust quantities or remove a line before issuing.</p></div></div>
+            <div className="finance-bill-items-summary" role="status" aria-live="polite">
+              <strong>{currentBillItemCount} {currentBillItemCount === 1 ? "item" : "items"}</strong><span>{money(totals.total, settings.currencySymbol)}</span>
+            </div>
             <div className="finance-bill-added-items">
-              <strong>{mode === "order" ? "Added for this bill" : "Bill items"} <span>{extraItems.length}</span></strong>
               {extraItems.length ? extraItems.map((item, index) => <div className="finance-bill-added-row" key={`${item.name}-${index}`}>
-                <span>{item.name}<small><PriceTag price={item.originalPrice ?? item.unitPrice} finalPrice={item.unitPrice} hasDiscount={(item.originalPrice ?? item.unitPrice) > item.unitPrice} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} /> each</small></span>
-                <input aria-label={`Quantity for ${item.name}`} type="number" min="1" max="100" step="1" value={item.quantity} onChange={(event) => updateItemQuantity(index, Number(event.target.value))} />
-                <button type="button" aria-label={`Remove ${item.name}`} onClick={() => setExtraItems((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={14} /></button>
-              </div>) : <p className="finance-bill-tool-note">{mode === "manual" ? "Add at least one item to create this bill." : "No extra items added."}</p>}
+                <span className="finance-bill-added-name"><strong>{item.name}</strong><small><PriceTag price={item.originalPrice ?? item.unitPrice} finalPrice={item.unitPrice} hasDiscount={(item.originalPrice ?? item.unitPrice) > item.unitPrice} discountLabel={item.discountLabel} currencySymbol={settings.currencySymbol} /> each{(item.originalPrice ?? item.unitPrice) > item.unitPrice && <span className="finance-bill-item-savings"> · saved {money(((item.originalPrice ?? item.unitPrice) - item.unitPrice) * item.quantity, settings.currencySymbol)}</span>}</small></span>
+                <div className="finance-bill-quantity-stepper">
+                  <button type="button" aria-label={`Decrease quantity of ${item.name}`} disabled={item.quantity <= 1} onClick={() => updateItemQuantity(index, item.quantity - 1)}>−</button>
+                  <input aria-label={`Quantity for ${item.name}`} type="number" min="1" max="100" step="1" value={item.quantity} onChange={(event) => updateItemQuantity(index, Number(event.target.value))} />
+                  <button type="button" aria-label={`Increase quantity of ${item.name}`} disabled={item.quantity >= 100} onClick={() => updateItemQuantity(index, item.quantity + 1)}>+</button>
+                </div>
+                <strong className="finance-bill-line-total">{money(item.unitPrice * item.quantity, settings.currencySymbol)}</strong>
+                <button type="button" className="finance-bill-remove-item" aria-label={`Remove ${item.name}`} onClick={() => setExtraItems((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={16} /></button>
+              </div>) : <p className="finance-bill-tool-empty">No items yet. Pick something from the menu or add a custom item.</p>}
             </div>
           </section>
-          <section className="finance-bill-tool-panel finance-bill-adjust-panel">
-            <div className="finance-bill-tool-heading">
-              <span className="finance-bill-tool-heading-icon"><Settings2 size={17} /></span>
-              <div><span className="panel-kicker">THIS BILL ONLY</span><h3>Bill adjustments</h3><p>Personalize this copy before printing.</p></div>
-            </div>
+          <section className="finance-bill-tool-panel finance-bill-step-panel finance-bill-adjust-panel">
+            <div className="finance-bill-step-heading"><span className="finance-bill-step-number">3</span><div><span className="panel-kicker">STEP 3</span><h3>Adjust and pay</h3><p>Set the customer details, discount, and payment method.</p></div></div>
             <label className="finance-bill-field finance-bill-field-wide"><span className="finance-bill-field-title">Customer name</span><input maxLength={120} value={edits.customerName} onChange={(event) => setEdits((current) => ({ ...current, customerName: event.target.value }))} placeholder="Guest name" /></label>
             <div className="finance-bill-field-grid">
               <label className="finance-bill-field"><span className="finance-bill-field-title">Payment method</span><select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}><option value="cash">Cash</option><option value="card">Card</option><option value="mobile_wallet">Mobile wallet</option><option value="bank_transfer">Bank transfer</option><option value="other">Other</option></select></label>
@@ -600,10 +722,15 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
         <button type="button" className="admin-action-button" onClick={() => setRecordsRevision((revision) => revision + 1)} disabled={recordsLoading}><RefreshCw size={14} /> Refresh</button>
       </div>
       <label className="finance-bill-record-search"><span>Search bill number, customer, or table</span><span><Search size={15} /><input type="search" value={recordSearch} onChange={(event) => setRecordSearch(event.target.value)} placeholder="e.g. SC-1234ABCD or Table 03" /></span></label>
+      <div className="finance-bill-record-filters" role="group" aria-label="Filter bill records by payment status">
+        {(["all", "paid", "unpaid"] as const).map((filter) => <button key={filter} type="button" aria-pressed={recordStatusFilter === filter} className={recordStatusFilter === filter ? "finance-bill-record-filter-active" : ""} onClick={() => setRecordStatusFilter(filter)}>
+          {filter === "all" ? "All" : filter === "paid" ? "Paid" : "Unpaid"}
+        </button>)}
+      </div>
       {recordsError && <div className="finance-error" role="alert">{recordsError}</div>}
-      {recordsLoading ? <div className="admin-loading" role="status">Loading saved bills…</div>
-        : billRecords.length ? <div className="finance-bill-record-list">
-          {billRecords.map((record) => <article className="finance-bill-record-row" key={record.id}>
+      {recordsLoading ? <div className="finance-bill-record-skeleton" role="status" aria-label="Loading saved bills"><span /><span /><span /></div>
+        : visibleBillRecords.length ? <div className="finance-bill-record-list">
+          {visibleBillRecords.map((record) => <article className="finance-bill-record-row" key={record.id}>
             <div className="finance-bill-record-main">
               <strong>{record.billNumber}</strong>
               <span>{record.mode === "manual" ? "Manual bill" : "Order bill"}{record.orderId ? ` · Order ${orderNumber(record.orderId)}` : ""}{record.tableNumber ? ` · Table ${record.tableNumber}` : ""} · {record.customerName || "Guest"}</span>
@@ -611,11 +738,24 @@ export function BillsManagement({ notify }: { notify: (message: string, tone?: "
             </div>
             <div className="finance-bill-record-total"><strong>{money(record.total, settings?.currencySymbol || "৳")}</strong><span className={`finance-bill-record-status finance-bill-record-status-${record.paymentStatus.replaceAll("_", "-")}`}>{record.paymentStatus.replaceAll("_", " ")}</span></div>
             <div className="finance-bill-record-actions">
+              {record.mode === "manual" && record.orderId && record.paymentStatus !== "paid" && <div className="finance-bill-record-payment">
+                <select
+                  aria-label={`Payment method for ${record.billNumber}`}
+                  value={savedPaymentMethods[record.id] || "cash"}
+                  onChange={(event) => setSavedPaymentMethods((current) => ({ ...current, [record.id]: event.target.value }))}
+                  disabled={Boolean(recordActionId)}
+                >
+                  <option value="cash">Cash</option><option value="card">Card</option><option value="mobile_wallet">Mobile wallet</option><option value="bank_transfer">Bank transfer</option><option value="other">Other</option>
+                </select>
+                <button type="button" className="admin-action-button" disabled={Boolean(recordActionId)} onClick={() => { void recordSavedManualPayment(record); }}>
+                  <Plus size={14} /> {recordActionId === `${record.id}:payment` ? "Recording…" : "Mark paid"}
+                </button>
+              </div>}
               <button type="button" className="admin-action-button" disabled={Boolean(recordActionId)} onClick={() => { void reprintSavedBill(record); }}><Printer size={14} /> {recordActionId === `${record.id}:print` ? "Opening…" : "Reprint"}</button>
               <button type="button" className="admin-action-button" disabled={Boolean(recordActionId)} onClick={() => { void downloadSavedBill(record); }}><Download size={14} /> {recordActionId === `${record.id}:pdf` ? "Preparing…" : "PDF"}</button>
             </div>
           </article>)}
-        </div> : <div className="admin-empty-state"><FileText size={21} /><strong>{recordSearch ? "No matching bill records" : "No bills issued yet"}</strong><span>Printed and downloaded bills will appear here for later reprinting.</span></div>}
+        </div> : <div className="admin-empty-state"><FileText size={21} /><strong>{billRecords.length ? "No bills match this filter" : recordSearch ? "No matching bill records" : "No bills issued yet"}</strong><span>{billRecords.length ? "Choose another payment status to see more bills." : "Printed and downloaded bills will appear here for later reprinting."}</span></div>}
     </section>
     <details className="finance-bill-settings">
       <summary><Settings2 size={16} /> Bill settings <span>Saved for every invoice</span></summary>

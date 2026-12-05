@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
+import { getEffectivePrice } from "./menu-pricing.js";
 
 const publicDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 const maxPercent = 50;
@@ -101,6 +102,33 @@ export function normalizeBillItems(input, { allowEmpty = false } = {}) {
     };
   });
   const subtotal = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+  if (!Number.isSafeInteger(subtotal) || subtotal > 1000000000) throw badRequest("Bill item total is too large.");
+  return { items, subtotal };
+}
+
+export async function normalizePricedBillItems(input, { allowEmpty = false, lookupMenuItem, now = new Date() } = {}) {
+  const normalized = normalizeBillItems(input, { allowEmpty });
+  if (typeof lookupMenuItem !== "function") throw new TypeError("A menu item lookup is required.");
+  const items = [];
+  for (const line of normalized.items) {
+    if (line.menuItemId === undefined || line.menuItemId === null) {
+      if (line.unitPrice < 1) throw badRequest("Custom item price must be greater than zero.");
+      items.push({ ...line, originalPrice: line.unitPrice, chargedPrice: line.unitPrice, discountLabel: "" });
+      continue;
+    }
+    const menuItem = await lookupMenuItem(line.menuItemId);
+    if (!menuItem) throw badRequest("A selected menu item is no longer available. Refresh the menu and try again.");
+    const effective = getEffectivePrice(menuItem, now);
+    items.push({
+      ...line,
+      name: menuItem.name,
+      originalPrice: menuItem.price,
+      unitPrice: effective.finalPrice,
+      chargedPrice: effective.finalPrice,
+      discountLabel: effective.discountLabel,
+    });
+  }
+  const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   if (!Number.isSafeInteger(subtotal) || subtotal > 1000000000) throw badRequest("Bill item total is too large.");
   return { items, subtotal };
 }

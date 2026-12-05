@@ -12,7 +12,7 @@ import { waitUntil } from "@vercel/functions";
 import { createPostgresDatabase, initializePostgresDatabase } from "./postgres.js";
 import { getAdminPasswordHash, updateAdminPassword } from "./admin-credentials.js";
 import { deleteInactiveExportHistory } from "./export-history.js";
-import { issueManualBillOrder, saveBillRecord } from "./bill-records.js";
+import { issueManualBillOrder, saveBillRecord, syncManualBillPayment } from "./bill-records.js";
 import { getEffectivePrice, normalizeMenuDiscount } from "./menu-pricing.js";
 import {
   createMenuCategory,
@@ -27,7 +27,7 @@ import {
   calculateBillTotals,
   createBillPdf,
   defaultBillSettings,
-  normalizeBillItems,
+  normalizePricedBillItems as normalizeBillItemPrices,
   normalizeBillOverrides,
   normalizeBillSettings,
 } from "./bills.js";
@@ -2242,40 +2242,12 @@ const loadBillOrder = async (orderId) => {
     paymentMethods: [...new Set([...payments, ...refunds].map((entry) => entry.paymentMethod).filter(Boolean))],
   };
 };
-const normalizePricedBillItems = async (input, options) => {
-  const normalized = normalizeBillItems(input, options);
-  const items = [];
-  for (const line of normalized.items) {
-    if (line.menuItemId === null) {
-      items.push({ ...line, originalPrice: line.unitPrice, chargedPrice: line.unitPrice, discountLabel: "" });
-      continue;
-    }
-    const menuItem = await db.prepare(`SELECT id,name,price,discount_type AS discountType,
-      discount_value AS discountValue,discount_starts_at AS discountStartsAt,discount_ends_at AS discountEndsAt
-      FROM menu_items WHERE id=? AND available=1`).get(line.menuItemId);
-    if (!menuItem) {
-      const error = new Error("A selected menu item is no longer available. Refresh the menu and try again.");
-      error.status = 400;
-      throw error;
-    }
-    const effective = getEffectivePrice(menuItem);
-    items.push({
-      ...line,
-      name: menuItem.name,
-      originalPrice: menuItem.price,
-      unitPrice: effective.finalPrice,
-      chargedPrice: effective.finalPrice,
-      discountLabel: effective.discountLabel,
-    });
-  }
-  const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
-  if (!Number.isSafeInteger(subtotal) || subtotal > 1000000000) {
-    const error = new Error("Bill item total is too large.");
-    error.status = 400;
-    throw error;
-  }
-  return { items, subtotal };
-};
+const normalizePricedBillItems = (input, options) => normalizeBillItemPrices(input, {
+  ...options,
+  lookupMenuItem: (id) => db.prepare(`SELECT id,name,price,discount_type AS discountType,
+    discount_value AS discountValue,discount_starts_at AS discountStartsAt,discount_ends_at AS discountEndsAt
+    FROM menu_items WHERE id=? AND available=1`).get(id),
+});
 const createBillSnapshot = async (body) => {
   if (!["order", "manual"].includes(body.mode)) {
     const error = new Error("Choose an order or a manual bill.");
@@ -2595,6 +2567,7 @@ app.post("/api/admin/finance/bill-payments", requireAdmin, async (req, res) => {
     throw error;
   }
   if (result.status >= 400) return res.status(result.status).json({ error: result.error });
+  await syncManualBillPayment(db, orderId, Number(result.paidBalance), databaseTimestamp());
   res.status(result.status).json({
     recorded: result.status === 201,
     amount: result.status === 201 ? Number(result.transaction.amount) : 0,
